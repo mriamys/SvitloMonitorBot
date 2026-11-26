@@ -188,135 +188,52 @@ async def check_updates(bot):
                 subs = await db.get_all_subs()
 
                 for region, queue in subs:
-                    r_data = next(
-                        (r for r in data["regions"] if r["name_ua"] == region), None
-                    )
-                    if not r_data:
-                        continue
-
-                    today_sch = r_data["schedule"].get(queue, {}).get(today, None)
-                    tom_sch = r_data["schedule"].get(queue, {}).get(tomorrow, None)
-
-                    cached = schedules_cache.get((region, queue), {})
-                    cached_date = cached.get("date")
-
-                    if cached_date != today:
-                        cached_today = None
-                        cached_tom = None
-                    else:
-                        cached_today = cached.get("today")
-                        cached_tom = cached.get("tomorrow")
-
-                    # --- 1. ПЕРЕВІРКА СЬОГОДНІ ---
-                    if today_sch:
-                        await db.save_stats(
-                            region, queue, today, api.calculate_off_hours(today_sch)
+                    try:
+                        r_data = next(
+                            (r for r in data["regions"] if r["name_ua"] == region), None
                         )
+                        if not r_data:
+                            continue
 
-                        # ВАЖЛИВО: target_status=2 означає, що ми реагуємо на зміни ГАРАНТОВАНИХ відключень
-                        current_norm = api.parse_intervals(today_sch, target_status=2)
-                        cached_norm = (
-                            api.parse_intervals(cached_today, target_status=2)
-                            if cached_today
-                            else None
-                        )
+                        today_sch = r_data["schedule"].get(queue, {}).get(today, None)
+                        tom_sch = r_data["schedule"].get(queue, {}).get(tomorrow, None)
 
-                        # print(f"[DEBUG] {region}/{queue} | cached_today={cached_today} | today_sch={today_sch}")
-                        # print(f"[DEBUG] cached_norm={cached_norm} | current_norm={current_norm}")
+                        cached = schedules_cache.get((region, queue), {})
+                        cached_date = cached.get("date")
 
-                        if cached_norm is not None and json.dumps(
-                            current_norm, sort_keys=True
-                        ) != json.dumps(cached_norm, sort_keys=True):
-                            txt_b = api.format_message(
-                                today_sch, queue, today, False, "blackout"
-                            )
-                            txt_l = api.format_message(
-                                today_sch, queue, today, False, "light"
-                            )
+                        if cached_date != today:
+                            cached_today = None
+                            cached_tom = None
+                        else:
+                            cached_today = cached.get("today")
+                            cached_tom = cached.get("tomorrow")
 
-                            if not first_run:
-                                header = f"🔄 📅 **Оновлено графік на СЬОГОДНІ! ({today_nice})**\n"
-                                await smart_broadcast(
-                                    bot,
-                                    region,
-                                    queue,
-                                    header + txt_b.split("\n", 1)[1],
-                                    header + txt_l.split("\n", 1)[1],
-                                    lambda s: s["notify_changes"] == 1,
-                                )
-                                # === НОВЕ: розсилка в групи ===
-                                await group_broadcast(
-                                    bot,
-                                    region,
-                                    queue,
-                                    header + txt_b.split("\n", 1)[1],
-                                    header + txt_l.split("\n", 1)[1],
-                                    lambda s: s["notify_changes"] == 1,
-                                )
-                                # Запам'ятовуємо, що для цієї черги вже було відправлено актуальний графік
-                                sent_notifications[(region, queue)] = today
-
-                    # --- 2. ПЕРЕВІРКА ЗАВТРА ---
-                    if (tom_sch is not None) and (cached_tom is None):
-                        if api.calculate_off_hours(tom_sch) > 0:
+                        # --- 1. ПЕРЕВІРКА СЬОГОДНІ ---
+                        if today_sch:
                             await db.save_stats(
-                                region, queue, tomorrow, api.calculate_off_hours(tom_sch)
+                                region, queue, today, api.calculate_off_hours(today_sch)
                             )
 
-                            if not first_run:
+                            # ВАЖЛИВО: target_status=2 означає, що ми реагуємо на зміни ГАРАНТОВАНИХ відключень
+                            current_norm = api.parse_intervals(today_sch, target_status=2)
+                            cached_norm = (
+                                api.parse_intervals(cached_today, target_status=2)
+                                if cached_today
+                                else None
+                            )
+
+                            if cached_norm is not None and json.dumps(
+                                current_norm, sort_keys=True
+                            ) != json.dumps(cached_norm, sort_keys=True):
                                 txt_b = api.format_message(
-                                    tom_sch, queue, tomorrow, True, "blackout"
+                                    today_sch, queue, today, False, "blackout"
                                 )
                                 txt_l = api.format_message(
-                                    tom_sch, queue, tomorrow, True, "light"
+                                    today_sch, queue, today, False, "light"
                                 )
 
-                                await smart_broadcast(
-                                    bot,
-                                    region,
-                                    queue,
-                                    txt_b,
-                                    txt_l,
-                                    lambda s: s["notify_changes"] == 1,
-                                )
-                                # === НОВЕ: розсилка в групи ===
-                                await group_broadcast(
-                                    bot,
-                                    region,
-                                    queue,
-                                    txt_b,
-                                    txt_l,
-                                    lambda s: s["notify_changes"] == 1,
-                                )
-
-                    elif (tom_sch is not None) and (cached_tom is not None):
-                        tom_norm = api.parse_intervals(tom_sch, target_status=2)
-                        cached_tom_norm = api.parse_intervals(
-                            cached_tom, target_status=2
-                        )
-
-                        if (
-                            api.calculate_off_hours(tom_sch) > 0
-                            and json.dumps(tom_norm, sort_keys=True)
-                            != json.dumps(cached_tom_norm, sort_keys=True)
-                        ):
-                            await db.save_stats(
-                                region,
-                                queue,
-                                tomorrow,
-                                api.calculate_off_hours(tom_sch),
-                            )
-
-                            if not first_run:
-                                txt_b = api.format_message(
-                                    tom_sch, queue, tomorrow, True, "blackout"
-                                )
-                                txt_l = api.format_message(
-                                    tom_sch, queue, tomorrow, True, "light"
-                                )
-
-                                if txt_b:
-                                    header = f"🔄 🔮 **Оновлено графік на ЗАВТРА! ({tomorrow_nice})**\n"
+                                if not first_run:
+                                    header = f"🔄 📅 **Оновлено графік на СЬОГОДНІ! ({today_nice})**\n"
                                     body_b = txt_b.split("\n", 1)[1] if "\n" in txt_b else txt_b
                                     body_l = txt_l.split("\n", 1)[1] if "\n" in txt_l else txt_l
                                     await smart_broadcast(
@@ -336,26 +253,111 @@ async def check_updates(bot):
                                         header + body_l,
                                         lambda s: s["notify_changes"] == 1,
                                     )
+                                    # Запам'ятовуємо, що для цієї черги вже було відправлено актуальний графік
+                                    sent_notifications[(region, queue)] = today
 
-                    old_cache = schedules_cache.get((region, queue), {})
-                    # Зберігаємо старий кеш тільки якщо вже були дані на СЬОГОДНІ (захист від збою API серед дня)
-                    # Якщо новий день — None є нормою, не підміняємо.
-                    # Для завтра: якщо today_sch прийшов, а tom_sch None (відкликали або відкинуто anti-dup),
-                    # скидаємо tomorrow на None, щоб старе помилкове завтра не залипало.
-                    same_day = old_cache.get("date") == today
-                    schedules_cache[(region, queue)] = {
-                        "date": today,
-                        "today": (
-                            old_cache.get("today")
-                            if same_day and today_sch is None
-                            else today_sch
-                        ),
-                        "tomorrow": (
-                            old_cache.get("tomorrow")
-                            if same_day and tom_sch is None and today_sch is None
-                            else tom_sch
-                        ),
-                    }
+                        # --- 2. ПЕРЕВІРКА ЗАВТРА ---
+                        if (tom_sch is not None) and (cached_tom is None):
+                            if api.calculate_off_hours(tom_sch) > 0:
+                                await db.save_stats(
+                                    region, queue, tomorrow, api.calculate_off_hours(tom_sch)
+                                )
+
+                                if not first_run:
+                                    txt_b = api.format_message(
+                                        tom_sch, queue, tomorrow, True, "blackout"
+                                    )
+                                    txt_l = api.format_message(
+                                        tom_sch, queue, tomorrow, True, "light"
+                                    )
+
+                                    await smart_broadcast(
+                                        bot,
+                                        region,
+                                        queue,
+                                        txt_b,
+                                        txt_l,
+                                        lambda s: s["notify_changes"] == 1,
+                                    )
+                                    # === НОВЕ: розсилка в групи ===
+                                    await group_broadcast(
+                                        bot,
+                                        region,
+                                        queue,
+                                        txt_b,
+                                        txt_l,
+                                        lambda s: s["notify_changes"] == 1,
+                                    )
+
+                        elif (tom_sch is not None) and (cached_tom is not None):
+                            tom_norm = api.parse_intervals(tom_sch, target_status=2)
+                            cached_tom_norm = api.parse_intervals(
+                                cached_tom, target_status=2
+                            )
+
+                            if (
+                                api.calculate_off_hours(tom_sch) > 0
+                                and json.dumps(tom_norm, sort_keys=True)
+                                != json.dumps(cached_tom_norm, sort_keys=True)
+                            ):
+                                await db.save_stats(
+                                    region,
+                                    queue,
+                                    tomorrow,
+                                    api.calculate_off_hours(tom_sch),
+                                )
+
+                                if not first_run:
+                                    txt_b = api.format_message(
+                                        tom_sch, queue, tomorrow, True, "blackout"
+                                    )
+                                    txt_l = api.format_message(
+                                        tom_sch, queue, tomorrow, True, "light"
+                                    )
+
+                                    if txt_b:
+                                        header = f"🔄 🔮 **Оновлено графік на ЗАВТРА! ({tomorrow_nice})**\n"
+                                        body_b = txt_b.split("\n", 1)[1] if "\n" in txt_b else txt_b
+                                        body_l = txt_l.split("\n", 1)[1] if "\n" in txt_l else txt_l
+                                        await smart_broadcast(
+                                            bot,
+                                            region,
+                                            queue,
+                                            header + body_b,
+                                            header + body_l,
+                                            lambda s: s["notify_changes"] == 1,
+                                        )
+                                        # === НОВЕ: розсилка в групи ===
+                                        await group_broadcast(
+                                            bot,
+                                            region,
+                                            queue,
+                                            header + body_b,
+                                            header + body_l,
+                                            lambda s: s["notify_changes"] == 1,
+                                        )
+
+                        old_cache = schedules_cache.get((region, queue), {})
+                        # Зберігаємо старий кеш тільки якщо вже були дані на СЬОГОДНІ (захист від збою API серед дня)
+                        # Якщо новий день — None є нормою, не підміняємо.
+                        # Для завтра: якщо today_sch прийшов, а tom_sch None (відкликали або відкинуто anti-dup),
+                        # скидаємо tomorrow на None, щоб старе помилкове завтра не залипало.
+                        same_day = old_cache.get("date") == today
+                        schedules_cache[(region, queue)] = {
+                            "date": today,
+                            "today": (
+                                old_cache.get("today")
+                                if same_day and today_sch is None
+                                else today_sch
+                            ),
+                            "tomorrow": (
+                                old_cache.get("tomorrow")
+                                if same_day and tom_sch is None and today_sch is None
+                                else tom_sch
+                            ),
+                        }
+                    except Exception as e:
+                        print(f"Update Error ({region}/{queue}): {e}")
 
                 current_date = datetime.now()
                 for i in range(7):
@@ -396,71 +398,76 @@ async def check_alerts(bot):
             if curr_time == "06:00":
                 print("☀️ Перевірка ранкового зведення...")
                 # Проходимо по всіх відомих чергах в кеші
-                for (region, queue), data in schedules_cache.items():
-                    # Переконуємось, що дані свіжі
-                    if data.get("date") != today_str:
-                        continue
+                for (region, queue), data in list(schedules_cache.items()):
+                    try:
+                        # Переконуємось, що дані свіжі
+                        if data.get("date") != today_str:
+                            continue
 
-                    # Перевіряємо, чи ми вже відправляли графік для цієї конкретної черги сьогодні
-                    last_sent = sent_notifications.get((region, queue))
-                    if last_sent == today_str:
-                        continue  # Вже було оновлення вночі, пропускаємо
+                        # Перевіряємо, чи ми вже відправляли графік для цієї конкретної черги сьогодні
+                        last_sent = sent_notifications.get((region, queue))
+                        if last_sent == today_str:
+                            continue  # Вже було оновлення вночі, пропускаємо
 
-                    today_sch = data.get("today")
-                    if not today_sch:
-                        continue
+                        today_sch = data.get("today")
+                        if not today_sch:
+                            continue
 
-                    # === НОВА ЛОГІКА: УНИКНЕННЯ СПАМУ ===
-                    # Отримуємо статистику
-                    today_off = api.calculate_off_hours(today_sch)
+                        # === НОВА ЛОГІКА: УНИКНЕННЯ СПАМУ ===
+                        # Отримуємо статистику
+                        today_off = api.calculate_off_hours(today_sch)
 
-                    # Отримуємо вчорашню дату і статистику
-                    yesterday = (datetime.now() - timedelta(days=1)).strftime(
-                        "%Y-%m-%d"
-                    )
-                    yesterday_off = await db.get_off_hours_for_date(
-                        region, queue, yesterday
-                    )
+                        # Отримуємо вчорашню дату і статистику
+                        yesterday = (datetime.now() - timedelta(days=1)).strftime(
+                            "%Y-%m-%d"
+                        )
+                        yesterday_off = await db.get_off_hours_for_date(
+                            region, queue, yesterday
+                        )
 
-                    # Якщо ВЧОРА було 0 годин відключень, і СЬОГОДНІ теж 0 - пропускаємо
-                    # (Щоб не писати кожен день "Світла не вимикають")
-                    if today_off == 0 and yesterday_off == 0:
-                        # Але ставимо галочку, що ми "обробили" цю чергу, щоб не повертатися
+                        # Якщо ВЧОРА було 0 годин відключень, і СЬОГОДНІ теж 0 - пропускаємо
+                        # (Щоб не писати кожен день "Світла не вимикають")
+                        if today_off == 0 and yesterday_off == 0:
+                            # Але ставимо галочку, що ми "обробили" цю чергу, щоб не повертатися
+                            sent_notifications[(region, queue)] = today_str
+                            continue
+                        # ===================================
+
+                        # Формуємо повідомлення
+                        txt_b = api.format_message(
+                            today_sch, queue, today_str, False, "blackout"
+                        )
+                        txt_l = api.format_message(
+                            today_sch, queue, today_str, False, "light"
+                        )
+
+                        # Заголовок
+                        header = f"☀️ **Добрий ранок! Графік на сьогодні:**\n"
+                        body_b = txt_b.split("\n", 1)[1] if "\n" in txt_b else txt_b
+                        body_l = txt_l.split("\n", 1)[1] if "\n" in txt_l else txt_l
+
+                        await smart_broadcast(
+                            bot,
+                            region,
+                            queue,
+                            header + body_b,
+                            header + body_l,
+                            lambda s: s["notify_changes"] == 1,
+                        )
+                        # === НОВЕ: розсилка в групи (ранкове зведення) ===
+                        await group_broadcast(
+                            bot,
+                            region,
+                            queue,
+                            header + body_b,
+                            header + body_l,
+                            lambda s: s["notify_changes"] == 1,
+                        )
+
+                        # Запам'ятовуємо, що відправили
                         sent_notifications[(region, queue)] = today_str
-                        continue
-                    # ===================================
-
-                    # Формуємо повідомлення
-                    txt_b = api.format_message(
-                        today_sch, queue, today_str, False, "blackout"
-                    )
-                    txt_l = api.format_message(
-                        today_sch, queue, today_str, False, "light"
-                    )
-
-                    # Заголовок
-                    header = f"☀️ **Добрий ранок! Графік на сьогодні:**\n"
-
-                    await smart_broadcast(
-                        bot,
-                        region,
-                        queue,
-                        header + txt_b.split("\n", 1)[1],
-                        header + txt_l.split("\n", 1)[1],
-                        lambda s: s["notify_changes"] == 1,
-                    )
-                    # === НОВЕ: розсилка в групи (ранкове зведення) ===
-                    await group_broadcast(
-                        bot,
-                        region,
-                        queue,
-                        header + txt_b.split("\n", 1)[1],
-                        header + txt_l.split("\n", 1)[1],
-                        lambda s: s["notify_changes"] == 1,
-                    )
-
-                    # Запам'ятовуємо, що відправили
-                    sent_notifications[(region, queue)] = today_str
+                    except Exception as e:
+                        print(f"Morning Summary Error ({region}/{queue}): {e}")
 
             # Часові точки для перевірки
             check_moments = {
