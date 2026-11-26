@@ -178,11 +178,12 @@ async def check_updates(bot):
             )
 
             if data:
-                today = datetime.now().strftime("%Y-%m-%d")
-                tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+                now = datetime.now()
+                today = now.strftime("%Y-%m-%d")
+                tomorrow = (now + timedelta(days=1)).strftime("%Y-%m-%d")
 
-                today_nice = datetime.now().strftime("%d.%m")
-                tomorrow_nice = (datetime.now() + timedelta(days=1)).strftime("%d.%m")
+                today_nice = now.strftime("%d.%m")
+                tomorrow_nice = (now + timedelta(days=1)).strftime("%d.%m")
 
                 subs = await db.get_all_subs()
 
@@ -257,35 +258,36 @@ async def check_updates(bot):
 
                     # --- 2. ПЕРЕВІРКА ЗАВТРА ---
                     if (tom_sch is not None) and (cached_tom is None):
-                        await db.save_stats(
-                            region, queue, tomorrow, api.calculate_off_hours(tom_sch)
-                        )
-
-                        if not first_run and api.calculate_off_hours(tom_sch) > 0:
-                            txt_b = api.format_message(
-                                tom_sch, queue, tomorrow, True, "blackout"
-                            )
-                            txt_l = api.format_message(
-                                tom_sch, queue, tomorrow, True, "light"
+                        if api.calculate_off_hours(tom_sch) > 0:
+                            await db.save_stats(
+                                region, queue, tomorrow, api.calculate_off_hours(tom_sch)
                             )
 
-                            await smart_broadcast(
-                                bot,
-                                region,
-                                queue,
-                                txt_b,
-                                txt_l,
-                                lambda s: s["notify_changes"] == 1,
-                            )
-                            # === НОВЕ: розсилка в групи ===
-                            await group_broadcast(
-                                bot,
-                                region,
-                                queue,
-                                txt_b,
-                                txt_l,
-                                lambda s: s["notify_changes"] == 1,
-                            )
+                            if not first_run:
+                                txt_b = api.format_message(
+                                    tom_sch, queue, tomorrow, True, "blackout"
+                                )
+                                txt_l = api.format_message(
+                                    tom_sch, queue, tomorrow, True, "light"
+                                )
+
+                                await smart_broadcast(
+                                    bot,
+                                    region,
+                                    queue,
+                                    txt_b,
+                                    txt_l,
+                                    lambda s: s["notify_changes"] == 1,
+                                )
+                                # === НОВЕ: розсилка в групи ===
+                                await group_broadcast(
+                                    bot,
+                                    region,
+                                    queue,
+                                    txt_b,
+                                    txt_l,
+                                    lambda s: s["notify_changes"] == 1,
+                                )
 
                     elif (tom_sch is not None) and (cached_tom is not None):
                         tom_norm = api.parse_intervals(tom_sch, target_status=2)
@@ -293,8 +295,10 @@ async def check_updates(bot):
                             cached_tom, target_status=2
                         )
 
-                        if json.dumps(tom_norm, sort_keys=True) != json.dumps(
-                            cached_tom_norm, sort_keys=True
+                        if (
+                            api.calculate_off_hours(tom_sch) > 0
+                            and json.dumps(tom_norm, sort_keys=True)
+                            != json.dumps(cached_tom_norm, sort_keys=True)
                         ):
                             await db.save_stats(
                                 region,
@@ -313,12 +317,14 @@ async def check_updates(bot):
 
                                 if txt_b:
                                     header = f"🔄 🔮 **Оновлено графік на ЗАВТРА! ({tomorrow_nice})**\n"
+                                    body_b = txt_b.split("\n", 1)[1] if "\n" in txt_b else txt_b
+                                    body_l = txt_l.split("\n", 1)[1] if "\n" in txt_l else txt_l
                                     await smart_broadcast(
                                         bot,
                                         region,
                                         queue,
-                                        header + txt_b.split("\n", 1)[1],
-                                        header + txt_l.split("\n", 1)[1],
+                                        header + body_b,
+                                        header + body_l,
                                         lambda s: s["notify_changes"] == 1,
                                     )
                                     # === НОВЕ: розсилка в групи ===
@@ -326,14 +332,16 @@ async def check_updates(bot):
                                         bot,
                                         region,
                                         queue,
-                                        header + txt_b.split("\n", 1)[1],
-                                        header + txt_l.split("\n", 1)[1],
+                                        header + body_b,
+                                        header + body_l,
                                         lambda s: s["notify_changes"] == 1,
                                     )
 
                     old_cache = schedules_cache.get((region, queue), {})
                     # Зберігаємо старий кеш тільки якщо вже були дані на СЬОГОДНІ (захист від збою API серед дня)
-                    # Якщо новий день — None є нормою, не підміняємо
+                    # Якщо новий день — None є нормою, не підміняємо.
+                    # Для завтра: якщо today_sch прийшов, а tom_sch None (відкликали або відкинуто anti-dup),
+                    # скидаємо tomorrow на None, щоб старе помилкове завтра не залипало.
                     same_day = old_cache.get("date") == today
                     schedules_cache[(region, queue)] = {
                         "date": today,
@@ -344,7 +352,7 @@ async def check_updates(bot):
                         ),
                         "tomorrow": (
                             old_cache.get("tomorrow")
-                            if same_day and tom_sch is None
+                            if same_day and tom_sch is None and today_sch is None
                             else tom_sch
                         ),
                     }
@@ -464,6 +472,8 @@ async def check_alerts(bot):
             }
 
             for key, data in list(schedules_cache.items()):
+                if data.get("date") != today_str:
+                    continue
                 today_sch = data.get("today")
                 tom_sch = data.get("tomorrow")
 

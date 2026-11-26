@@ -474,7 +474,7 @@ async def grp_select_queue(callback: types.CallbackQuery):
         schedule = None
 
         cached_data = scheduler.schedules_cache.get((region_name, queue))
-        if cached_data is not None:
+        if cached_data is not None and cached_data.get("date") == today:
             schedule = cached_data.get("today")
         else:
             api_data = await api.fetch_api_data()
@@ -1320,7 +1320,7 @@ async def show_today_schedule(
 
     cached_data = scheduler.schedules_cache.get((region, queue))
 
-    if cached_data is not None:
+    if cached_data is not None and cached_data.get("date") == today:
         schedule = cached_data.get("today")
     else:
         data = await api.fetch_api_data()
@@ -1387,13 +1387,15 @@ async def btn_tomorrow(message: types.Message):
     settings = await db.get_user_settings(message.from_user.id)
     display_mode = settings.get("display_mode", "blackout")
 
-    tomorrow = (get_local_now() + timedelta(days=1)).strftime("%Y-%m-%d")
+    now = get_local_now()
+    today = now.strftime("%Y-%m-%d")
+    tomorrow = (now + timedelta(days=1)).strftime("%Y-%m-%d")
 
     schedule = None
 
     cached_data = scheduler.schedules_cache.get((user[0], user[1]))
 
-    if cached_data is not None:
+    if cached_data is not None and cached_data.get("date") == today:
         schedule = cached_data.get("tomorrow")
     else:
         data = await api.fetch_api_data()
@@ -1403,7 +1405,7 @@ async def btn_tomorrow(message: types.Message):
                     schedule = r["schedule"].get(user[1], {}).get(tomorrow, None)
                     break
 
-    if schedule:
+    if schedule and api.calculate_off_hours(schedule) > 0:
         await db.save_stats(
             user[0], user[1], tomorrow, api.calculate_off_hours(schedule)
         )

@@ -134,6 +134,98 @@ async def fetch_backup_api():
     return None
 
 
+def _norm_day_schedule(day_sch):
+    """Нормалізує розклад на один день для порівняння (status 2 та status 3)."""
+    return (
+        tuple(parse_intervals(day_sch, target_status=2)),
+        tuple(parse_intervals(day_sch, target_status=3)),
+    )
+
+
+def sanitize_tomorrow_schedules(data, prev_data=None, source_name="api"):
+    """Очищує фейкові/задубльовані графіки на завтра в рамках одного джерела.
+
+    Захист від двох багів API:
+    1) Пуста заглушка на завтра (у всіх чергах 0 годин відключень).
+    2) API скопіювало сьогоднішній графік на завтра по всьому регіону (100% збіг).
+    """
+    if not data or not isinstance(data, dict) or "regions" not in data:
+        return data
+
+    now = datetime.now()
+    today_str = now.strftime("%Y-%m-%d")
+    tomorrow_str = (now + timedelta(days=1)).strftime("%Y-%m-%d")
+
+    prev_by_name = {}
+    if isinstance(prev_data, dict) and "regions" in prev_data:
+        for pr in prev_data.get("regions", []):
+            if isinstance(pr, dict) and pr.get("name_ua"):
+                prev_by_name[pr["name_ua"]] = pr
+
+    for region in data.get("regions", []):
+        if not isinstance(region, dict):
+            continue
+        sch = region.get("schedule")
+        if not isinstance(sch, dict) or not sch:
+            continue
+
+        region_name = region.get("name_ua", "?")
+        prev_sch = (prev_by_name.get(region_name) or {}).get("schedule")
+        if not isinstance(prev_sch, dict):
+            prev_sch = {}
+
+        queues_with_tom = [
+            q
+            for q, qd in sch.items()
+            if isinstance(qd, dict)
+            and tomorrow_str in qd
+            and qd[tomorrow_str] is not None
+        ]
+        if not queues_with_tom:
+            continue
+
+        # Перевірка A: заглушка на завтра (0 годин відключень у всіх чергах регіону)
+        tom_queues_with_off = sum(
+            1
+            for q in queues_with_tom
+            if calculate_off_hours(sch[q][tomorrow_str]) > 0
+        )
+        if tom_queues_with_off == 0:
+            for qd in sch.values():
+                if isinstance(qd, dict):
+                    qd.pop(tomorrow_str, None)
+            continue
+
+        # Перевірка B: 100% дублікат сьогоднішнього графіка по всьому регіону
+        compared = 0
+        identical = 0
+        compared_with_off = 0
+
+        for q in queues_with_tom:
+            ref_today = sch[q].get(today_str)
+            if ref_today is None and isinstance(prev_sch.get(q), dict):
+                ref_today = prev_sch[q].get(today_str)
+            if ref_today is None:
+                continue
+
+            compared += 1
+            if calculate_off_hours(sch[q][tomorrow_str]) > 0:
+                compared_with_off += 1
+            if _norm_day_schedule(sch[q][tomorrow_str]) == _norm_day_schedule(ref_today):
+                identical += 1
+
+        if compared >= 2 and compared_with_off >= 1 and identical == compared:
+            print(
+                f"⚠️ [anti-dup:{source_name}] {region_name}: графік на завтра ({tomorrow_str}) "
+                f"100% співпадає з сьогоднішнім ({today_str}) по всіх {compared} чергах — відкидаємо!"
+            )
+            for qd in sch.values():
+                if isinstance(qd, dict):
+                    qd.pop(tomorrow_str, None)
+
+    return data
+
+
 def merge_api_data(primary, backup):
     """Гібридне злиття: Primary (детальніші черги) + Backup (більше областей і дат).
 
@@ -150,6 +242,8 @@ def merge_api_data(primary, backup):
         return backup
     if not backup or "regions" not in backup:
         return primary
+
+    today_str = datetime.now().strftime("%Y-%m-%d")
 
     # Індексуємо backup регіони по назві для швидкого пошуку
     backup_by_name = {r["name_ua"]: r for r in backup["regions"]}
@@ -179,9 +273,11 @@ def merge_api_data(primary, backup):
             if not isinstance(p_queue_data, dict):
                 continue
 
-            # Додаємо дати з backup, яких немає в primary
+            # Додаємо з backup тільки сьогоднішні/минулі дати, яких немає в primary.
+            # Майбутні дати (> today_str) з неактуального backup в регіони primary НЕ підмішуємо,
+            # щоб уникнути підстановки фейкового/застарілого графіку на завтра.
             for date_str, date_data in b_queue_data.items():
-                if date_str not in p_queue_data:
+                if date_str not in p_queue_data and date_str <= today_str:
                     p_queue_data[date_str] = date_data
                     print(
                         f"[merge] {p_name}/{queue_id}: добавлено дату {date_str} з backup"
@@ -213,6 +309,7 @@ async def fetch_api_data():
         if elapsed_cache < CACHE_TTL:
             return api_cache["data"]
 
+    prev_data = api_cache.get("data")
     primary_data = None
     backup_data = None
 
@@ -221,6 +318,9 @@ async def fetch_api_data():
         primary_data = await fetch_primary_api()
 
         if primary_data:
+            primary_data = sanitize_tomorrow_schedules(
+                primary_data, prev_data=prev_data, source_name="primary"
+            )
             # Основне працює — скидаємо лічильники
             api_state["consecutive_primary_fails"] = 0
             api_state["primary_down_since"] = None
@@ -228,6 +328,9 @@ async def fetch_api_data():
             # === ГІБРИД: Добираємо відсутні регіони з Backup ===
             backup_data = await fetch_backup_api()
             if backup_data:
+                backup_data = sanitize_tomorrow_schedules(
+                    backup_data, prev_data=prev_data, source_name="backup"
+                )
                 primary_data = merge_api_data(primary_data, backup_data)
                 api_state["consecutive_backup_fails"] = 0
                 api_state["backup_down_since"] = None
@@ -253,6 +356,10 @@ async def fetch_api_data():
 
             # Так чи інакше — беремо з резерву
             backup_data = await fetch_backup_api()
+            if backup_data:
+                backup_data = sanitize_tomorrow_schedules(
+                    backup_data, prev_data=prev_data, source_name="backup"
+                )
 
     else:
         # === Активне джерело: РЕЗЕРВНЕ ===
@@ -273,6 +380,9 @@ async def fetch_api_data():
             api_state["last_primary_check"] = now
 
             if primary_data:
+                primary_data = sanitize_tomorrow_schedules(
+                    primary_data, prev_data=prev_data, source_name="primary"
+                )
                 print("✅ Основне API відновлено! Повертаємось на PRIMARY.")
                 api_state["active_source"] = "primary"
                 api_state["primary_down_since"] = None
@@ -282,6 +392,10 @@ async def fetch_api_data():
 
         # Завжди беремо backup коли в резервному режимі
         backup_data = await fetch_backup_api()
+        if backup_data:
+            backup_data = sanitize_tomorrow_schedules(
+                backup_data, prev_data=prev_data, source_name="backup"
+            )
 
         # Лічильник помилок резервного
         if backup_data:
@@ -303,6 +417,9 @@ async def fetch_api_data():
                         )
                         primary_data = await fetch_primary_api()
                     if primary_data:
+                        primary_data = sanitize_tomorrow_schedules(
+                            primary_data, prev_data=prev_data, source_name="primary"
+                        )
                         api_state["active_source"] = "primary"
                         api_state["primary_down_since"] = None
                         api_state["backup_down_since"] = None
@@ -341,11 +458,19 @@ async def fetch_api_data():
                 if not found:
                     data.setdefault("regions", []).append(site_data["regions"][0])
             elif site_data and not data:
+                site_data = sanitize_tomorrow_schedules(
+                    site_data, prev_data=prev_data, source_name="hoe"
+                )
                 api_cache["data"] = site_data
                 api_cache["timestamp"] = now
                 return site_data
         except Exception as e:
             print(f"⚠️ Помилка інтеграції сайту HOE: {e}")
+
+    if data:
+        data = sanitize_tomorrow_schedules(
+            data, prev_data=prev_data, source_name="merged"
+        )
 
     # Оновлюємо кеш ТІЛЬКИ якщо ми отримали нові дані
     if data:
