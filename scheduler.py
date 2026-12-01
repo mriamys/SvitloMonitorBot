@@ -27,6 +27,8 @@ async def smart_broadcast(bot, region, queue, text_blackout, text_light, filter_
     1. Перевіряє налаштування кожного юзера (filter_func).
     2. Відправляє текст залежно від режиму (blackout/light).
     """
+    from handlers import get_main_keyboard
+
     users = await db.get_users_by_queue(region, queue)
 
     for (uid,) in users:
@@ -42,7 +44,12 @@ async def smart_broadcast(bot, region, queue, text_blackout, text_light, filter_
             mode = settings.get("display_mode", "blackout")
             text_to_send = text_light if mode == "light" else text_blackout
 
-            await bot.send_message(uid, text_to_send, parse_mode="Markdown")
+            await bot.send_message(
+                uid,
+                text_to_send,
+                parse_mode="Markdown",
+                reply_markup=get_main_keyboard(uid),
+            )
         except (TelegramForbiddenError, TelegramBadRequest):
             await db.mark_user_inactive(uid)
         except Exception:
