@@ -849,10 +849,13 @@ def format_message(
     if display_mode == "light":
         stats_text += f"✨ Всього зі світлом: **{total_on:g} год.**"
     else:
-        stats_text += f"⚡️ Гарантовано без світла: **{total_off:g} год.**"
+        stats_text += f"⚡️ Всього без світла: **{total_off:g} год.**"
 
     if total_possible > 0:
-        stats_text += f"\n⚠️ Можливо без світла: **{total_possible:g} год.**"
+        if display_mode == "light":
+            stats_text += f"\n⚠️ Можливі відключення: **{total_possible:g} год.**"
+        else:
+            stats_text += f"\n⚠️ Можливі відключення: **+{total_possible:g} год.**"
 
     # === НОВЕ: Мітка джерела даних ===
     source_label = "🌐" if api_state["active_source"] == "primary" else "🔄"

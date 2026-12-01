@@ -79,7 +79,7 @@ def get_main_keyboard(user_id=None):
     if user_id == ADMIN_ID or (isinstance(ADMIN_IDS, list) and user_id in ADMIN_IDS):
         kb.row(KeyboardButton(text="👨‍💼 Адмін-панель"))
 
-    return kb.as_markup(resize_keyboard=True)
+    return kb.as_markup(resize_keyboard=True, is_persistent=True)
 
 
 @router.message(Command("start"))
@@ -1351,14 +1351,16 @@ async def show_today_schedule(
             )
             text = f"👤 **{safe_name}**, твій графік:\n" + text
 
+    reply_kb = get_main_keyboard(uid) if message.chat.type == "private" else None
+
     # Безпечна відправка
     try:
-        await message.answer(text, parse_mode="Markdown")
+        await message.answer(text, parse_mode="Markdown", reply_markup=reply_kb)
     except Exception as e:
         print(f"Помилка Markdown: {e}")
         # Якщо помилка форматування - шлемо чистий текст без жирного шрифту
         clean_text = text.replace("**", "").replace("__", "").replace("`", "")
-        await message.answer(clean_text)
+        await message.answer(clean_text, reply_markup=reply_kb)
 
 
 # --- КНОПКИ МЕНЮ ---
@@ -1418,7 +1420,12 @@ async def btn_tomorrow(message: types.Message):
         user_name = message.from_user.first_name
         text = f"👤 **{user_name}**, твій графік:\n" + text
 
-    await message.answer(text, parse_mode="Markdown")
+    reply_kb = (
+        get_main_keyboard(message.from_user.id)
+        if message.chat.type == "private"
+        else None
+    )
+    await message.answer(text, parse_mode="Markdown", reply_markup=reply_kb)
 
 
 @router.message(F.text == "📊 Аналітика")
@@ -1471,7 +1478,12 @@ async def btn_stats(message: types.Message):
         + f"\n──────────────────\n"
         f"⚡️ Загалом: **{total_str} год.**"
     )
-    await message.answer(text, parse_mode="Markdown")
+    reply_kb = (
+        get_main_keyboard(message.from_user.id)
+        if message.chat.type == "private"
+        else None
+    )
+    await message.answer(text, parse_mode="Markdown", reply_markup=reply_kb)
 
 
 @router.callback_query(F.data == "unsub")
@@ -1545,7 +1557,7 @@ async def admin_menu(message: types.Message):
 
     await message.answer(
         "👨‍💼 **Панель адміністратора**",
-        reply_markup=kb.as_markup(resize_keyboard=True),
+        reply_markup=kb.as_markup(resize_keyboard=True, is_persistent=True),
         parse_mode="Markdown",
     )
 
@@ -2162,4 +2174,16 @@ async def handle_text_messages(message: types.Message):
         await message.answer("🏠 Головне меню", reply_markup=get_main_keyboard(user_id))
         return
 
-    await message.answer("❓ Не розумію вашу команду. Використовуйте кнопки меню.")
+    if message.chat.type != "private":
+        return
+
+    user = await db.get_user(user_id)
+    if user:
+        await message.answer(
+            "❓ Не розумію вашу команду. Використовуйте кнопки меню.",
+            reply_markup=get_main_keyboard(user_id),
+        )
+    else:
+        await message.answer(
+            "❓ Не розумію вашу команду. Натисніть /start для налаштування бота."
+        )
