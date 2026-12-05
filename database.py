@@ -255,9 +255,13 @@ async def get_stats_data(region, queue):
 
 
 async def get_all_subs():
-    """Отримує список всіх унікальних підписок (регіон + черга)."""
+    """Отримує список всіх унікальних підписок (регіон + черга) серед користувачів та груп/каналів."""
     async with connect_db() as db:
-        async with db.execute("SELECT DISTINCT region, queue FROM users") as cur:
+        async with db.execute(
+            "SELECT DISTINCT region, queue FROM users "
+            "UNION "
+            "SELECT DISTINCT region, queue FROM group_subscriptions"
+        ) as cur:
             return await cur.fetchall()
 
 

@@ -103,7 +103,11 @@ async def start_command(message: types.Message, command: CommandObject):
                 return
         elif command.args.startswith("c"):
             # Налаштування каналу
-            chan_id = int(command.args.replace("c", "-100"))
+            try:
+                chan_id = int(command.args.replace("c", "-100", 1))
+            except ValueError:
+                await message.answer("⚠️ Некоректне посилання для налаштування каналу.")
+                return
             if not await is_admin(message.bot, chan_id, message.from_user.id):
                 await message.answer("⛔ Ви не є адміністратором цього каналу.")
                 return
@@ -412,6 +416,10 @@ async def grp_queue_page_nav(callback: types.CallbackQuery):
     region_idx = int(parts[2])
     page = int(parts[3])
 
+    if not await is_admin(callback.bot, target_chat_id, callback.from_user.id):
+        await callback.answer("⛔ Тільки адмін!", show_alert=True)
+        return
+
     data = await api.fetch_api_data()
     if not data or "regions" not in data or region_idx >= len(data["regions"]):
         await callback.answer("Помилка API", show_alert=True)
@@ -449,6 +457,13 @@ async def grp_select_queue(callback: types.CallbackQuery):
     if callback.message.chat.id == target_chat_id:
         chat_title = callback.message.chat.title or "Без назви"
         chat_type = callback.message.chat.type
+    else:
+        try:
+            target_chat = await callback.bot.get_chat(target_chat_id)
+            chat_title = target_chat.title or "Без назви"
+            chat_type = target_chat.type
+        except Exception:
+            pass
 
     await db.save_group_sub(
         chat_id=target_chat_id,
@@ -799,7 +814,14 @@ async def grp_set_time(callback: types.CallbackQuery):
 @router.callback_query(F.data.startswith("grp_close|"))
 async def grp_close_menu(callback: types.CallbackQuery):
     """Закрити меню налаштувань."""
-    await callback.message.delete()
+    target_chat_id = int(callback.data.split("|")[1])
+    if not await is_admin(callback.bot, target_chat_id, callback.from_user.id):
+        await callback.answer("⛔ Тільки адмін!", show_alert=True)
+        return
+    try:
+        await callback.message.delete()
+    except Exception:
+        pass
     await callback.answer()
 
 
@@ -1160,13 +1182,19 @@ async def set_display_mode(callback: types.CallbackQuery):
 
 @router.callback_query(F.data == "open_regions")
 async def open_regions_handler(callback: types.CallbackQuery):
-    await callback.message.delete()
+    try:
+        await callback.message.delete()
+    except Exception:
+        pass
     await show_regions_menu(callback.message, "👇 **Оберіть вашу область:**")
 
 
 @router.callback_query(F.data == "close_settings")
 async def close_settings_handler(callback: types.CallbackQuery):
-    await callback.message.delete()
+    try:
+        await callback.message.delete()
+    except Exception:
+        pass
 
 
 # ==========================================
@@ -1310,7 +1338,10 @@ async def noop_handler(callback: types.CallbackQuery):
 async def select_queue(callback: types.CallbackQuery):
     _, region, queue = callback.data.split("|")
     await db.save_user(callback.from_user.id, region, queue)
-    await callback.message.delete()
+    try:
+        await callback.message.delete()
+    except Exception:
+        pass
     await callback.message.answer(
         f"✅ Налаштування збережено!\n📍 {region}, Черга {queue}",
         reply_markup=get_main_keyboard(callback.from_user.id),
@@ -1482,15 +1513,25 @@ async def btn_tomorrow(message: types.Message):
     )
 
     if message.chat.type in ["group", "supergroup"]:
-        user_name = message.from_user.first_name
-        text = f"👤 **{user_name}**, твій графік:\n" + text
+        raw_name = (message.from_user.first_name if message.from_user else None) or "Користувач"
+        safe_name = (
+            raw_name.replace("*", "")
+            .replace("_", "")
+            .replace("`", "")
+            .replace("[", "")
+        )
+        text = f"👤 **{safe_name}**, твій графік:\n" + text
 
     reply_kb = (
         get_main_keyboard(message.from_user.id)
         if message.chat.type == "private"
         else None
     )
-    await message.answer(text, parse_mode="Markdown", reply_markup=reply_kb)
+    try:
+        await message.answer(text, parse_mode="Markdown", reply_markup=reply_kb)
+    except Exception:
+        clean_text = text.replace("**", "").replace("__", "").replace("`", "")
+        await message.answer(clean_text, reply_markup=reply_kb)
 
 
 @router.message(F.text == "📊 Аналітика")
@@ -1958,8 +1999,8 @@ async def delticket_handler(callback: types.CallbackQuery):
     ticket_id = int(callback.data.split("|")[1])
     await db.delete_ticket(ticket_id)
     await callback.answer("✅ Тікет видалено!", show_alert=True)
-    callback.data = "tickets|all"
-    await show_tickets_list(callback)
+    updated_cb = callback.model_copy(update={"data": "tickets|all"})
+    await show_tickets_list(updated_cb)
 
 
 @router.callback_query(F.data.startswith("close|"))
@@ -2002,7 +2043,14 @@ async def users_count(message: types.Message):
         for g in groups:
             chat_id, title, chat_type, region, queue = g
             type_icon = "📢" if chat_type == "channel" else "💬"
-            text += f"\n{type_icon} {title or 'Без назви'} — {region}, Ч.{queue}"
+            safe_title = (
+                (title or "Без назви")
+                .replace("*", "")
+                .replace("_", "")
+                .replace("`", "")
+                .replace("[", "")
+            )
+            text += f"\n{type_icon} {safe_title} — {region}, Ч.{queue}"
 
     await message.answer(text, parse_mode="Markdown")
 
@@ -2105,9 +2153,30 @@ async def handle_text_messages(message: types.Message):
                     )
                     sent += 1
                     await asyncio.sleep(0.05)
-                except (TelegramForbiddenError, TelegramBadRequest):
+                except TelegramForbiddenError:
                     failed += 1
                     await db.mark_user_inactive(uid)
+                except TelegramBadRequest as e:
+                    err_low = str(e).lower()
+                    if "can't parse entities" in err_low:
+                        try:
+                            await message.bot.send_message(
+                                uid,
+                                f"📢 Сповіщення:\n\n{message.text}",
+                                reply_markup=get_main_keyboard(uid),
+                            )
+                            sent += 1
+                            await asyncio.sleep(0.05)
+                        except TelegramForbiddenError:
+                            failed += 1
+                            await db.mark_user_inactive(uid)
+                        except Exception:
+                            failed += 1
+                    elif "chat not found" in err_low or "user is deactivated" in err_low:
+                        failed += 1
+                        await db.mark_user_inactive(uid)
+                    else:
+                        failed += 1
                 except Exception:
                     failed += 1
 
@@ -2149,12 +2218,22 @@ async def handle_text_messages(message: types.Message):
             kb = InlineKeyboardBuilder()
             kb.button(text="✍️ Відповісти", callback_data=f"user_reply|{ticket_id}")
 
-            await message.bot.send_message(
-                target_user_id,
-                f"📞 **Служба підтримки:**\n\n{message.text}",
-                reply_markup=kb.as_markup(),
-                parse_mode="Markdown",
-            )
+            try:
+                await message.bot.send_message(
+                    target_user_id,
+                    f"📞 **Служба підтримки:**\n\n{message.text}",
+                    reply_markup=kb.as_markup(),
+                    parse_mode="Markdown",
+                )
+            except TelegramBadRequest as e:
+                if "can't parse entities" in str(e).lower():
+                    await message.bot.send_message(
+                        target_user_id,
+                        f"📞 Служба підтримки:\n\n{message.text}",
+                        reply_markup=kb.as_markup(),
+                    )
+                else:
+                    raise
             await message.answer("✅ Відповідь надіслано!")
         except Exception as e:
             await message.answer(f"❌ Не вдалося надіслати: {e}")
