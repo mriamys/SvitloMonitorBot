@@ -452,24 +452,11 @@ async def fetch_api_data():
             hoe_sch = hoe_channel.get_cached_hoe_schedule()
             if not hoe_sch:
                 state = await hoe_channel.load_hoe_state()
-                hoe_sch = state.get("schedule") if isinstance(state, dict) else None
+                raw_sch = state.get("schedule") if isinstance(state, dict) else None
+                hoe_sch = hoe_channel.schedule_map_to_api_dict(raw_sch)
 
             if hoe_sch and data:
-                target_region = None
-                for region in data.get("regions", []):
-                    if region["name_ua"] == "Хмельницька":
-                        target_region = region
-                        break
-                if target_region is None:
-                    target_region = {"name_ua": "Хмельницька", "schedule": {}}
-                    data.setdefault("regions", []).append(target_region)
-                r_sch = target_region.setdefault("schedule", {})
-                for q, q_dates in hoe_sch.items():
-                    if not isinstance(q_dates, dict):
-                        continue
-                    q_target = r_sch.setdefault(q, {})
-                    for d_str, ints in q_dates.items():
-                        q_target[d_str] = ints
+                _apply_hoe_schedule_to_data(data, hoe_sch)
             elif hoe_sch and not data:
                 chan_data = {"regions": [{"name_ua": "Хмельницька", "schedule": hoe_sch}]}
                 chan_data = sanitize_tomorrow_schedules(
@@ -501,6 +488,37 @@ async def fetch_api_data():
         api_cache["timestamp"] = now
 
     return api_cache["data"]
+
+
+def _apply_hoe_schedule_to_data(data: dict, hoe_sch: dict):
+    """Накладає графік Хмельницької з каналу HOE (у 48-слотовому dict-форматі) поверх data."""
+    target_region = None
+    for region in data.get("regions", []):
+        if region["name_ua"] == "Хмельницька":
+            target_region = region
+            break
+    if target_region is None:
+        target_region = {"name_ua": "Хмельницька", "schedule": {}}
+        data.setdefault("regions", []).append(target_region)
+    r_sch = target_region.setdefault("schedule", {})
+    for q, q_dates in hoe_sch.items():
+        if not isinstance(q_dates, dict):
+            continue
+        q_target = r_sch.setdefault(q, {})
+        for d_str, slot_dict in q_dates.items():
+            q_target[d_str] = slot_dict
+
+
+def sync_hoe_to_api_cache(hoe_sch_dict: dict):
+    """Миттєво оновлює Хмельницьку в api_cache та api_cache.json (для швидкого підхоплення light-off)."""
+    if not hoe_sch_dict or not api_cache.get("data"):
+        return
+    try:
+        _apply_hoe_schedule_to_data(api_cache["data"], hoe_sch_dict)
+        with open("api_cache.json", "w", encoding="utf-8") as f:
+            json.dump(api_cache["data"], f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print(f"⚠️ Помилка синхронізації ХОЕ в api_cache.json: {e}")
 
 
 def get_api_status():

@@ -640,10 +640,50 @@ async def save_hoe_state(state: dict):
     )
 
 
+def intervals_to_slots_dict(intervals: List[str]) -> Dict[str, int]:
+    """Конвертує список інтервалів ['08:00-11:00', ...] у стандартний 48-слотовий dict API (1=світло, 2=відключення)."""
+    slots: Dict[str, int] = {}
+    for m in range(0, 1440, 30):
+        h, mm = divmod(m, 60)
+        slots[f"{h:02d}:{mm:02d}"] = 1
+
+    for item in intervals or []:
+        r = _interval_to_mins(item)
+        if not r:
+            continue
+        s_min, e_min = r
+        for m in range(0, 1440, 30):
+            if m >= s_min and (m + 30) <= e_min:
+                h, mm = divmod(m, 60)
+                slots[f"{h:02d}:{mm:02d}"] = 2
+            elif s_min < m + 30 and e_min > m:
+                # Якщо раптом інтервал не кратний 30 хв — помічаємо слот як відключення
+                h, mm = divmod(m, 60)
+                slots[f"{h:02d}:{mm:02d}"] = 2
+    return slots
+
+
+def schedule_map_to_api_dict(schedule_map: Optional[dict]) -> Optional[dict]:
+    """Конвертує весь schedule_map ХОЕ у формат основного API (dict слотів по 30 хв)."""
+    if not schedule_map or not isinstance(schedule_map, dict):
+        return None
+    out: dict = {}
+    for q, q_dates in schedule_map.items():
+        if not isinstance(q_dates, dict):
+            continue
+        out[q] = {}
+        for d_str, ints in q_dates.items():
+            if isinstance(ints, dict):
+                out[q][d_str] = ints
+            elif isinstance(ints, list):
+                out[q][d_str] = intervals_to_slots_dict(ints)
+    return out
+
+
 def get_cached_hoe_schedule() -> Optional[dict]:
-    """Повертає актуальний schedule_map для Хмельницької (якщо є дані)."""
+    """Повертає актуальний schedule_map для Хмельницької у форматі основного API (48 слотів)."""
     if _hoe_state and _hoe_state.get("schedule"):
-        return _hoe_state["schedule"]
+        return schedule_map_to_api_dict(_hoe_state["schedule"])
     return None
 
 

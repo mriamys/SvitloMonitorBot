@@ -802,7 +802,10 @@ async def watch_hoe_channel(bot):
             is_enabled = await db.get_system_config("hoe_site_enabled", "1")
             if is_enabled == "1":
                 res = await hoe_channel.poll_and_update()
-                sch_map = res.get("schedule") or {}
+                raw_sch_map = res.get("schedule") or {}
+                sch_map = hoe_channel.schedule_map_to_api_dict(raw_sch_map) or {}
+                if sch_map and (res.get("changed") or res.get("bootstrap")):
+                    api.sync_hoe_to_api_cache(sch_map)
                 now = datetime.now()
                 today = now.strftime("%Y-%m-%d")
                 tomorrow = (now + timedelta(days=1)).strftime("%Y-%m-%d")
