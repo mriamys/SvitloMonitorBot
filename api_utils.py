@@ -478,8 +478,9 @@ async def fetch_api_data():
         api_cache["data"] = data
         api_cache["timestamp"] = now
         try:
-            with open("api_cache.json", "w", encoding="utf-8") as f:
+            with open("api_cache.json.tmp", "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
+            os.replace("api_cache.json.tmp", "api_cache.json")
         except Exception as e:
             print(f"⚠️ Помилка запису api_cache.json: {e}")
     else:
@@ -515,8 +516,9 @@ def sync_hoe_to_api_cache(hoe_sch_dict: dict):
         return
     try:
         _apply_hoe_schedule_to_data(api_cache["data"], hoe_sch_dict)
-        with open("api_cache.json", "w", encoding="utf-8") as f:
+        with open("api_cache.json.tmp", "w", encoding="utf-8") as f:
             json.dump(api_cache["data"], f, ensure_ascii=False, indent=2)
+        os.replace("api_cache.json.tmp", "api_cache.json")
     except Exception as e:
         print(f"⚠️ Помилка синхронізації ХОЕ в api_cache.json: {e}")
 
