@@ -72,8 +72,13 @@ def get_main_keyboard(user_id=None):
         KeyboardButton(text="📅 Графік на сьогодні"),
         KeyboardButton(text="🔮 Графік на завтра"),
     )
-    kb.row(KeyboardButton(text="📊 Аналітика"), KeyboardButton(text="⚙️ Налаштування"))
-    kb.row(KeyboardButton(text="💬 Підтримка"))
+    # Кнопка «Аналітика» тимчасово прихована (за потреби розкоментувати 2 рядки нижче і прибрати рядок після них)
+    # kb.row(KeyboardButton(text="📊 Аналітика"), KeyboardButton(text="⚙️ Налаштування"))
+    # kb.row(KeyboardButton(text="💬 Підтримка"))
+    kb.row(
+        KeyboardButton(text="⚙️ Налаштування"),
+        KeyboardButton(text="💬 Підтримка"),
+    )
 
     # Додаємо кнопку тільки Адміну
     if user_id == ADMIN_ID or (isinstance(ADMIN_IDS, list) and user_id in ADMIN_IDS):
@@ -2036,6 +2041,7 @@ async def handle_text_messages(message: types.Message):
                         uid,
                         f"📢 **Сповіщення:**\n\n{message.text}",
                         parse_mode="Markdown",
+                        reply_markup=get_main_keyboard(uid),
                     )
                     sent += 1
                     await asyncio.sleep(0.05)
