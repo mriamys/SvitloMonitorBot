@@ -455,7 +455,7 @@ async def check_alerts(bot):
             curr_time = now.strftime("%H:%M")
             today_str = now.strftime("%Y-%m-%d")
 
-            # --- СБРОС У 00:00 ---
+            # --- СКИДАННЯ О 00:00 ---
             if curr_time == "00:00":
                 alert_history.clear()
                 # Очищаємо історію відправок на новий день (опціонально, бо ми перевіряємо дату)

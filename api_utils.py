@@ -280,7 +280,7 @@ def merge_api_data(primary, backup):
                 if date_str not in p_queue_data and date_str <= today_str:
                     p_queue_data[date_str] = date_data
                     print(
-                        f"[merge] {p_name}/{queue_id}: добавлено дату {date_str} з backup"
+                        f"[merge] {p_name}/{queue_id}: додано дату {date_str} з backup"
                     )
 
     # Додаємо з backup ті регіони, яких зовсім немає в primary
