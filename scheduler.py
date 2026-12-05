@@ -6,7 +6,8 @@ from aiogram.types import FSInputFile
 from aiogram.exceptions import TelegramForbiddenError, TelegramBadRequest
 import api_utils as api
 import database as db
-from config import UPDATE_INTERVAL, ADMIN_IDS, DB_NAME
+from config import UPDATE_INTERVAL, ADMIN_IDS, DB_NAME, HOE_POLL_INTERVAL
+import hoe_channel
 
 # Кеш в пам'яті
 schedules_cache = {}
@@ -732,3 +733,139 @@ async def auto_backup(bot):
         except Exception as e:
             print(f"Backup Error: {e}")
             await asyncio.sleep(300)  # Якщо помилка, пробуємо через 5 хв
+
+
+async def watch_hoe_channel(bot):
+    """Окрема швидка задача (кожні ~60 сек) для моніторингу Telegram-каналу ХОЕ."""
+    print(f"📢 Моніторинг каналу ХОЕ запущено (інтервал {HOE_POLL_INTERVAL}с)...")
+    while True:
+        try:
+            is_enabled = await db.get_system_config("hoe_site_enabled", "1")
+            if is_enabled == "1":
+                res = await hoe_channel.poll_and_update()
+                sch_map = res.get("schedule") or {}
+                now = datetime.now()
+                today = now.strftime("%Y-%m-%d")
+                tomorrow = (now + timedelta(days=1)).strftime("%Y-%m-%d")
+                today_nice = now.strftime("%d.%m")
+                tomorrow_nice = (now + timedelta(days=1)).strftime("%d.%m")
+
+                if res.get("emergency") and not res.get("bootstrap"):
+                    emergency_msg = (
+                        "🚨 **АВАРІЙНІ ВІДКЛЮЧЕННЯ (ГАВ)!**\n"
+                        "📍 Хмельницька\n\n"
+                        "За повідомленням АТ «Хмельницькобленерго», діють аварійні відключення."
+                    )
+                    subs = await db.get_all_subs()
+                    for reg, q in subs:
+                        if reg == "Хмельницька":
+                            await smart_broadcast(
+                                bot, reg, q, emergency_msg, emergency_msg,
+                                lambda s: s["notify_changes"] == 1,
+                            )
+                            await group_broadcast(
+                                bot, reg, q, emergency_msg, emergency_msg,
+                                lambda s: s["notify_changes"] == 1,
+                            )
+
+                if res.get("bootstrap"):
+                    # При першому старті тихо прогріваємо schedules_cache без розсилки
+                    for q, q_dates in sch_map.items():
+                        if not isinstance(q_dates, dict):
+                            continue
+                        t_sch = q_dates.get(today)
+                        tom_sch = q_dates.get(tomorrow)
+                        if t_sch is not None or tom_sch is not None:
+                            old_c = schedules_cache.get(("Хмельницька", q), {})
+                            same_d = old_c.get("date") == today
+                            schedules_cache[("Хмельницька", q)] = {
+                                "date": today,
+                                "today": t_sch if t_sch is not None else (old_c.get("today") if same_d else None),
+                                "tomorrow": tom_sch if tom_sch is not None else (old_c.get("tomorrow") if same_d else None),
+                            }
+                else:
+                    for date_str, queue in res.get("changed") or []:
+                        if date_str not in (today, tomorrow):
+                            continue
+                        try:
+                            new_sch = sch_map.get(queue, {}).get(date_str)
+                            old_c = schedules_cache.get(("Хмельницька", queue), {})
+                            same_d = old_c.get("date") == today
+                            old_today = old_c.get("today") if same_d else None
+                            old_tom = old_c.get("tomorrow") if same_d else None
+
+                            if date_str == today:
+                                if new_sch is not None:
+                                    await db.save_stats(
+                                        "Хмельницька", queue, today, api.calculate_off_hours(new_sch)
+                                    )
+                                cur_norm = api.parse_intervals(new_sch, target_status=2)
+                                old_norm = (
+                                    api.parse_intervals(old_today, target_status=2)
+                                    if old_today is not None
+                                    else None
+                                )
+                                schedules_cache[("Хмельницька", queue)] = {
+                                    "date": today,
+                                    "today": new_sch,
+                                    "tomorrow": old_tom,
+                                }
+                                if old_norm != cur_norm:
+                                    txt_b = api.format_message(new_sch, queue, today, False, "blackout")
+                                    txt_l = api.format_message(new_sch, queue, today, False, "light")
+                                    header = f"🔄 📅 **Оновлено графік на СЬОГОДНІ! ({today_nice})**\n"
+                                    body_b = txt_b.split("\n", 1)[1] if "\n" in txt_b else txt_b
+                                    body_l = txt_l.split("\n", 1)[1] if "\n" in txt_l else txt_l
+                                    await smart_broadcast(
+                                        bot, "Хмельницька", queue,
+                                        header + body_b, header + body_l,
+                                        lambda s: s["notify_changes"] == 1,
+                                    )
+                                    await group_broadcast(
+                                        bot, "Хмельницька", queue,
+                                        header + body_b, header + body_l,
+                                        lambda s: s["notify_changes"] == 1,
+                                    )
+                                    sent_notifications[("Хмельницька", queue)] = today
+
+                            elif date_str == tomorrow:
+                                off_h = api.calculate_off_hours(new_sch) if new_sch else 0
+                                if off_h > 0:
+                                    await db.save_stats("Хмельницька", queue, tomorrow, off_h)
+                                cur_norm = api.parse_intervals(new_sch, target_status=2)
+                                old_norm = (
+                                    api.parse_intervals(old_tom, target_status=2)
+                                    if old_tom is not None
+                                    else None
+                                )
+                                schedules_cache[("Хмельницька", queue)] = {
+                                    "date": today,
+                                    "today": old_today,
+                                    "tomorrow": new_sch if off_h > 0 else None,
+                                }
+                                if off_h > 0 and old_norm != cur_norm:
+                                    txt_b = api.format_message(new_sch, queue, tomorrow, True, "blackout")
+                                    txt_l = api.format_message(new_sch, queue, tomorrow, True, "light")
+                                    if old_tom is None:
+                                        msg_b, msg_l = txt_b, txt_l
+                                    else:
+                                        header = f"🔄 🔮 **Оновлено графік на ЗАВТРА! ({tomorrow_nice})**\n"
+                                        body_b = txt_b.split("\n", 1)[1] if "\n" in txt_b else txt_b
+                                        body_l = txt_l.split("\n", 1)[1] if "\n" in txt_l else txt_l
+                                        msg_b, msg_l = header + body_b, header + body_l
+                                    await smart_broadcast(
+                                        bot, "Хмельницька", queue,
+                                        msg_b, msg_l,
+                                        lambda s: s["notify_changes"] == 1,
+                                    )
+                                    await group_broadcast(
+                                        bot, "Хмельницька", queue,
+                                        msg_b, msg_l,
+                                        lambda s: s["notify_changes"] == 1,
+                                    )
+                        except Exception as e:
+                            print(f"⚠️ [HOE Watcher] Помилка обробки {date_str}/{queue}: {e}")
+        except Exception as e:
+            print(f"❌ [HOE Watcher] Error: {e}")
+
+        await asyncio.sleep(HOE_POLL_INTERVAL)

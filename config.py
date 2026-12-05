@@ -17,6 +17,26 @@ PRIMARY_API_URL = os.getenv("PRIMARY_API_URL")
 BACKUP_API_URL = os.getenv("BACKUP_API_URL")
 API_URL = BACKUP_API_URL
 HOE_SITE_URL = os.getenv("HOE_SITE_URL")
+HOE_CHANNEL_URL = os.getenv("HOE_CHANNEL_URL", "https://t.me/s/khmelnytskoblenergo")
+HOE_POLL_INTERVAL = int(os.getenv("HOE_POLL_INTERVAL", "60"))
+
+# === GEMINI AI (автоперемикання ключів і моделей) ===
+gemini_keys_raw = os.getenv("GEMINI_KEYS", "")
+GEMINI_KEYS = [k.strip() for k in gemini_keys_raw.split(",") if k.strip()]
+
+DEFAULT_GEMINI_MODELS = [
+    "gemini-flash-lite-latest",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-flash-latest",
+    "gemini-2.5-flash",
+]
+gemini_models_raw = os.getenv("GEMINI_MODELS", "")
+GEMINI_MODELS = (
+    [m.strip() for m in gemini_models_raw.split(",") if m.strip()]
+    if gemini_models_raw.strip()
+    else DEFAULT_GEMINI_MODELS
+)
 
 # === FAILOVER ===
 FAILOVER_TIMEOUT = int(os.getenv("FAILOVER_TIMEOUT"))

@@ -1592,7 +1592,7 @@ async def admin_sources_control(message: types.Message):
     kb = InlineKeyboardBuilder()
     kb.add(
         InlineKeyboardButton(
-            text=f"🌐 Сайт HOE: {status_icon}", callback_data="toggle_hoe_site"
+            text=f"📢 Канал HOE: {status_icon}", callback_data="toggle_hoe_site"
         )
     )
 
@@ -1618,6 +1618,9 @@ async def api_status_command(message: types.Message):
         return
 
     status = api.get_api_status()
+    import hoe_channel
+
+    g_status = hoe_channel.gemini_rotator.get_status()
 
     text = (
         "🛰 **Статус API Failover**\n"
@@ -1631,6 +1634,10 @@ async def api_status_command(message: types.Message):
         "\n**Резервне API:**\n"
         f"  • Невдач підряд: {status['backup_fails']}\n"
         f"⏳ Наступна перевірка recovery: {status['next_recovery_check']}\n"
+        "\n**🤖 Gemini AI (Канал ХОЕ):**\n"
+        f"  • Активна модель: `{g_status['active_model']}`\n"
+        f"  • Ключів робочих: **{g_status['alive_keys']}/{g_status['total_keys']}** (мертвих: {g_status['dead_keys']})\n"
+        f"  • Запитів / перемикань: {g_status['total_calls']} / {g_status['total_switches']}\n"
     )
 
     if status["emergency_regions"]:
@@ -1678,7 +1685,7 @@ async def force_switch_api_callback(call: types.CallbackQuery):
     kb = InlineKeyboardBuilder()
     kb.add(
         InlineKeyboardButton(
-            text=f"🌐 Сайт HOE: {status_icon}", callback_data="toggle_hoe_site"
+            text=f"📢 Канал HOE: {status_icon}", callback_data="toggle_hoe_site"
         )
     )
     new_api = api_status_new["active_source"]
@@ -1721,7 +1728,7 @@ async def toggle_hoe_site_callback(call: types.CallbackQuery):
     kb = InlineKeyboardBuilder()
     kb.add(
         InlineKeyboardButton(
-            text=f"🌐 Сайт HOE: {status_icon}", callback_data="toggle_hoe_site"
+            text=f"📢 Канал HOE: {status_icon}", callback_data="toggle_hoe_site"
         )
     )
     current_api = api_status_new["active_source"]

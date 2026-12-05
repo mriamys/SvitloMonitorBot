@@ -26,6 +26,7 @@ async def main():
     # 4. Запуск фонових задач (передаємо бота, щоб вони могли слати повідомлення)
     asyncio.create_task(scheduler.check_updates(bot))
     asyncio.create_task(scheduler.check_alerts(bot))
+    asyncio.create_task(scheduler.watch_hoe_channel(bot))
 
     # === НОВЕ: ЗАПУСК БЕКАПЕРА ===
     asyncio.create_task(scheduler.auto_backup(bot))

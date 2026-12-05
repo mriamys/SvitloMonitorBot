@@ -442,30 +442,44 @@ async def fetch_api_data():
                 current_emergency.add(region["name_ua"])
         api_state["last_emergency_regions"] = current_emergency
 
-    # === ІНТЕГРАЦІЯ САЙТУ HOE (як раніше) ===
+    # === ІНТЕГРАЦІЯ TELEGRAM-КАНАЛУ HOE (пріоритет для Хмельницької) ===
     is_site_enabled = await db.get_system_config("hoe_site_enabled", "1")
 
     if is_site_enabled == "1":
         try:
-            site_data = await fetch_hoe_site()
-            if site_data and data:
-                found = False
+            import hoe_channel
+
+            hoe_sch = hoe_channel.get_cached_hoe_schedule()
+            if not hoe_sch:
+                state = await hoe_channel.load_hoe_state()
+                hoe_sch = state.get("schedule") if isinstance(state, dict) else None
+
+            if hoe_sch and data:
+                target_region = None
                 for region in data.get("regions", []):
                     if region["name_ua"] == "Хмельницька":
-                        region["schedule"] = site_data["regions"][0]["schedule"]
-                        found = True
+                        target_region = region
                         break
-                if not found:
-                    data.setdefault("regions", []).append(site_data["regions"][0])
-            elif site_data and not data:
-                site_data = sanitize_tomorrow_schedules(
-                    site_data, prev_data=prev_data, source_name="hoe"
+                if target_region is None:
+                    target_region = {"name_ua": "Хмельницька", "schedule": {}}
+                    data.setdefault("regions", []).append(target_region)
+                r_sch = target_region.setdefault("schedule", {})
+                for q, q_dates in hoe_sch.items():
+                    if not isinstance(q_dates, dict):
+                        continue
+                    q_target = r_sch.setdefault(q, {})
+                    for d_str, ints in q_dates.items():
+                        q_target[d_str] = ints
+            elif hoe_sch and not data:
+                chan_data = {"regions": [{"name_ua": "Хмельницька", "schedule": hoe_sch}]}
+                chan_data = sanitize_tomorrow_schedules(
+                    chan_data, prev_data=prev_data, source_name="hoe_channel"
                 )
-                api_cache["data"] = site_data
+                api_cache["data"] = chan_data
                 api_cache["timestamp"] = now
-                return site_data
+                return chan_data
         except Exception as e:
-            print(f"⚠️ Помилка інтеграції сайту HOE: {e}")
+            print(f"⚠️ Помилка інтеграції каналу HOE: {e}")
 
     if data:
         data = sanitize_tomorrow_schedules(
