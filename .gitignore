@@ -3,4 +3,6 @@
 __pycache__/
 *.pyc
 api_cache.json
+khm_3_2.json
+*.tmp
 test_*.py

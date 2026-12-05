@@ -481,6 +481,7 @@ async def fetch_api_data():
             with open("api_cache.json.tmp", "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
             os.replace("api_cache.json.tmp", "api_cache.json")
+            _write_khm_3_2_cache(data)
         except Exception as e:
             print(f"⚠️ Помилка запису api_cache.json: {e}")
     else:
@@ -510,6 +511,45 @@ def _apply_hoe_schedule_to_data(data: dict, hoe_sch: dict):
             q_target[d_str] = slot_dict
 
 
+def _write_khm_3_2_cache(data: dict):
+    """Записує легкий (~1.5 КБ) JSON тільки для Хмельницької черги 3.2 (для ZTE)."""
+    if not isinstance(data, dict):
+        return
+    khm = next(
+        (r for r in data.get("regions", []) if r.get("name_ua") == "Хмельницька"),
+        None,
+    )
+    if not khm or not isinstance(khm.get("schedule"), dict):
+        return
+    q32 = khm["schedule"].get("3.2")
+    if not isinstance(q32, dict):
+        return
+
+    now = datetime.now()
+    today_str = now.strftime("%Y-%m-%d")
+    tomorrow_str = (now + timedelta(days=1)).strftime("%Y-%m-%d")
+    filtered_q32 = {d: v for d, v in q32.items() if d in (today_str, tomorrow_str)}
+
+    slim = {
+        "date_today": today_str,
+        "date_tomorrow": tomorrow_str,
+        "updated_at": now.isoformat(timespec="seconds"),
+        "regions": [
+            {
+                "name_ua": "Хмельницька",
+                "emergency": bool(khm.get("emergency", False)),
+                "schedule": {"3.2": filtered_q32},
+            }
+        ],
+    }
+    try:
+        with open("khm_3_2.json.tmp", "w", encoding="utf-8") as f:
+            json.dump(slim, f, ensure_ascii=False)
+        os.replace("khm_3_2.json.tmp", "khm_3_2.json")
+    except Exception as e:
+        print(f"⚠️ Помилка запису khm_3_2.json: {e}")
+
+
 def sync_hoe_to_api_cache(hoe_sch_dict: dict):
     """Миттєво оновлює Хмельницьку в api_cache та api_cache.json (для швидкого підхоплення light-off)."""
     if not hoe_sch_dict or not api_cache.get("data"):
@@ -519,6 +559,7 @@ def sync_hoe_to_api_cache(hoe_sch_dict: dict):
         with open("api_cache.json.tmp", "w", encoding="utf-8") as f:
             json.dump(api_cache["data"], f, ensure_ascii=False, indent=2)
         os.replace("api_cache.json.tmp", "api_cache.json")
+        _write_khm_3_2_cache(api_cache["data"])
     except Exception as e:
         print(f"⚠️ Помилка синхронізації ХОЕ в api_cache.json: {e}")
 
