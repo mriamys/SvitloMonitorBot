@@ -76,8 +76,8 @@ def get_main_keyboard(user_id=None):
     # kb.row(KeyboardButton(text="📊 Аналітика"), KeyboardButton(text="⚙️ Налаштування"))
     # kb.row(KeyboardButton(text="💬 Підтримка"))
     kb.row(
-        KeyboardButton(text="⚙️ Налаштування"),
         KeyboardButton(text="💬 Підтримка"),
+        KeyboardButton(text="⚙️ Налаштування"),
     )
 
     # Додаємо кнопку тільки Адміну
