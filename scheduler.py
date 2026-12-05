@@ -380,10 +380,69 @@ async def check_updates(bot):
                 if first_run:
                     first_run = False
 
+                # Перевірка застарілих черг (якщо обленерго змінило нумерацію в API)
+                await notify_orphaned_queues(bot, data, subs)
+
         except Exception as e:
             print(f"Update Error: {e}")
 
         await asyncio.sleep(UPDATE_INTERVAL)
+
+
+async def notify_orphaned_queues(bot, data, subs):
+    """Автоматично виявляє користувачів із застарілими чергами (яких більше немає в API)
+    та одноразово надсилає їм сповіщення + меню вибору нової черги."""
+    if not data or len(data.get("regions", [])) < 5:
+        return
+
+    from handlers import send_queue_reselect_messages
+
+    regions_map = {}
+    for r in data.get("regions", []):
+        sch = r.get("schedule")
+        if isinstance(sch, dict) and len(sch) >= 2:
+            regions_map[r["name_ua"]] = list(sch.keys())
+
+    raw_notified = await db.get_system_config("notified_missing_queues", "{}")
+    try:
+        notified = json.loads(raw_notified) if raw_notified else {}
+        if not isinstance(notified, dict):
+            notified = {}
+    except Exception:
+        notified = {}
+
+    dirty = False
+    for region, queue in subs:
+        avail_queues = regions_map.get(region)
+        if not avail_queues or queue in avail_queues:
+            continue
+
+        marker = f"{region}|{queue}"
+        users = await db.get_users_by_queue(region, queue)
+        for (uid,) in users:
+            uid_str = str(uid)
+            if notified.get(uid_str) == marker:
+                continue
+            try:
+                await send_queue_reselect_messages(
+                    bot, uid, region, queue, avail_queues
+                )
+                print(
+                    f"📢 [Queue Sync] Надіслано запит вибору нової черги user={uid} (було {region}/{queue})"
+                )
+            except (TelegramForbiddenError, TelegramBadRequest):
+                await db.mark_user_inactive(uid)
+            except Exception as e:
+                print(f"⚠️ [Queue Sync] Помилка відправки user={uid}: {e}")
+                continue
+            notified[uid_str] = marker
+            dirty = True
+            await asyncio.sleep(0.05)
+
+    if dirty:
+        await db.set_system_config(
+            "notified_missing_queues", json.dumps(notified, ensure_ascii=False)
+        )
 
 
 async def check_alerts(bot):

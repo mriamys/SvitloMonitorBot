@@ -1199,43 +1199,32 @@ async def select_region(callback: types.CallbackQuery):
     await show_queue_page(callback, region_name, page=0)
 
 
-async def show_queue_page(callback, region_name, page=0):
-    """Показує сторінку черг для обраного регіону (пагінація по 12)."""
+def sort_queue_keys(keys):
+    """Безпечно сортує номери черг (напр. 1.1, 1.2, ..., 10.1, ..., 60.1)."""
+    def _key(x):
+        parts = str(x).split(".")
+        out = [int(p) if p.isdigit() else 9999 for p in parts]
+        if len(out) == 1:
+            out.append(0)
+        return out
+    return sorted(keys, key=_key)
+
+
+def build_queue_page(region_name, queues, page=0):
+    """Формує текст та інлайн-клавіатуру вибору черги з пагінацією по 12."""
     QUEUES_PER_PAGE = 12
+    sorted_queues = sort_queue_keys(queues)
 
-    data = await api.fetch_api_data()
-    if not data:
-        await callback.answer("⚠️ Помилка API", show_alert=True)
-        return
-
-    queues = []
-    for r in data["regions"]:
-        if r["name_ua"] == region_name:
-            sch = r.get("schedule")
-            if sch:
-                queues = sorted(
-                    sch.keys(),
-                    key=lambda x: (
-                        [int(p) for p in x.split(".")] if "." in x else [int(x), 0]
-                    ),
-                )
-            break
-
-    if not queues:
-        await callback.answer("Черги не знайдено", show_alert=True)
-        return
-
-    total_pages = (len(queues) + QUEUES_PER_PAGE - 1) // QUEUES_PER_PAGE
+    total_pages = (len(sorted_queues) + QUEUES_PER_PAGE - 1) // QUEUES_PER_PAGE
     page = max(0, min(page, total_pages - 1))
     start = page * QUEUES_PER_PAGE
-    page_queues = queues[start : start + QUEUES_PER_PAGE]
+    page_queues = sorted_queues[start : start + QUEUES_PER_PAGE]
 
     kb = InlineKeyboardBuilder()
     for q in page_queues:
         kb.button(text=f"Черга {q}", callback_data=f"q|{region_name}|{q}")
     kb.adjust(3)
 
-    # Навігація по сторінках (якщо більше 1 сторінки)
     if total_pages > 1:
         nav_buttons = []
         if page > 0:
@@ -1257,15 +1246,51 @@ async def show_queue_page(callback, region_name, page=0):
             )
         kb.row(*nav_buttons)
 
-    # Кнопка повернення до списку областей
     kb.row(InlineKeyboardButton(text="🔙 До областей", callback_data="open_regions"))
 
     text = f"📍 **{region_name}**. Оберіть чергу:"
     if total_pages > 1:
-        text += f"\n📄 Сторінка {page+1} з {total_pages} ({len(queues)} черг)"
+        text += f"\n📄 Сторінка {page+1} з {total_pages} ({len(sorted_queues)} черг)"
 
+    return text, kb.as_markup()
+
+
+async def send_queue_reselect_messages(bot, chat_id, region, old_queue, available_queues):
+    """Надсилає сповіщення про зміну черг і одразу другим повідомленням — вибір нової черги."""
+    notice = (
+        f"⚠️ **Обленерго оновило нумерацію черг!**\n\n"
+        f"Вашої попередньої черги **{old_queue}** ({region}) більше немає в актуальному графіку.\n"
+        f"Будь ласка, оберіть вашу нову чергу нижче, щоб продовжувати отримувати сповіщення 👇"
+    )
+    await bot.send_message(chat_id, notice, parse_mode="Markdown")
+    picker_text, picker_kb = build_queue_page(region, available_queues, page=0)
+    await bot.send_message(
+        chat_id, picker_text, reply_markup=picker_kb, parse_mode="Markdown"
+    )
+
+
+async def show_queue_page(callback, region_name, page=0):
+    """Показує сторінку черг для обраного регіону (пагінація по 12)."""
+    data = await api.fetch_api_data()
+    if not data:
+        await callback.answer("⚠️ Помилка API", show_alert=True)
+        return
+
+    queues = []
+    for r in data["regions"]:
+        if r["name_ua"] == region_name:
+            sch = r.get("schedule")
+            if sch:
+                queues = list(sch.keys())
+            break
+
+    if not queues:
+        await callback.answer("Черги не знайдено", show_alert=True)
+        return
+
+    text, markup = build_queue_page(region_name, queues, page=page)
     await callback.message.edit_text(
-        text, reply_markup=kb.as_markup(), parse_mode="Markdown"
+        text, reply_markup=markup, parse_mode="Markdown"
     )
 
 
@@ -1324,16 +1349,37 @@ async def show_today_schedule(
         display_mode = settings.get("display_mode", "blackout")
 
     cached_data = scheduler.schedules_cache.get((region, queue))
+    api_data = None
 
     if cached_data is not None and cached_data.get("date") == today:
         schedule = cached_data.get("today")
     else:
-        data = await api.fetch_api_data()
-        if data:
-            for r in data["regions"]:
+        api_data = await api.fetch_api_data()
+        if api_data:
+            for r in api_data["regions"]:
                 if r["name_ua"] == region:
                     schedule = r["schedule"].get(queue, {}).get(today)
                     break
+
+    # Перевірка: чи не прибрало обленерго цю чергу з API
+    if schedule is None and message.chat.type == "private":
+        if api_data is None:
+            api_data = await api.fetch_api_data()
+        if api_data and api_data.get("regions"):
+            r_found = next(
+                (r for r in api_data["regions"] if r["name_ua"] == region), None
+            )
+            if r_found and r_found.get("schedule") and queue not in r_found["schedule"]:
+                await send_queue_reselect_messages(
+                    message.bot, message.chat.id, region, queue, list(r_found["schedule"].keys())
+                )
+                return
+            elif r_found is None and len(api_data["regions"]) >= 5:
+                await show_regions_menu(
+                    message,
+                    f"⚠️ **Регіон «{region}» оновлено в API.**\n👇 Оберіть вашу область заново:",
+                )
+                return
 
     if schedule:
         await db.save_stats(region, queue, today, api.calculate_off_hours(schedule))
@@ -1401,16 +1447,30 @@ async def btn_tomorrow(message: types.Message):
     schedule = None
 
     cached_data = scheduler.schedules_cache.get((user[0], user[1]))
+    api_data = None
 
     if cached_data is not None and cached_data.get("date") == today:
         schedule = cached_data.get("tomorrow")
     else:
-        data = await api.fetch_api_data()
-        if data:
-            for r in data["regions"]:
+        api_data = await api.fetch_api_data()
+        if api_data:
+            for r in api_data["regions"]:
                 if r["name_ua"] == user[0]:
                     schedule = r["schedule"].get(user[1], {}).get(tomorrow, None)
                     break
+
+    if schedule is None and message.chat.type == "private":
+        if api_data is None:
+            api_data = await api.fetch_api_data()
+        if api_data and api_data.get("regions"):
+            r_found = next(
+                (r for r in api_data["regions"] if r["name_ua"] == user[0]), None
+            )
+            if r_found and r_found.get("schedule") and user[1] not in r_found["schedule"]:
+                await send_queue_reselect_messages(
+                    message.bot, message.chat.id, user[0], user[1], list(r_found["schedule"].keys())
+                )
+                return
 
     if schedule and api.calculate_off_hours(schedule) > 0:
         await db.save_stats(
