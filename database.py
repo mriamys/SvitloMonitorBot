@@ -658,3 +658,52 @@ async def delete_ticket(ticket_id):
         await db.execute("DELETE FROM support_messages WHERE ticket_id = ?", (ticket_id,))
         await db.execute("DELETE FROM support_tickets WHERE ticket_id = ?", (ticket_id,))
         await db.commit()
+
+
+async def create_mysql_backup_gz(filepath: str):
+    """Створює повний SQL-дамп усіх таблиць MySQL у форматі .sql.gz без зовнішнього mysqldump."""
+    import gzip
+
+    pool = await get_pool()
+    conn = await pool.acquire()
+    table_count = 0
+    total_rows = 0
+    try:
+        async with conn.cursor() as cur:
+            await cur.execute("SHOW TABLES")
+            tables = [row[0] for row in await cur.fetchall()]
+            table_count = len(tables)
+
+            with gzip.open(filepath, "wt", encoding="utf-8") as gz:
+                gz.write(f"-- SvitloMonitorBot MySQL backup ({datetime.now().strftime('%Y-%m-%d %H:%M:%S')})\n")
+                gz.write("SET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS=0;\n\n")
+
+                for table in tables:
+                    safe_t = table.replace("`", "``")
+                    await cur.execute(f"SHOW CREATE TABLE `{safe_t}`")
+                    create_row = await cur.fetchone()
+                    if create_row and len(create_row) >= 2:
+                        gz.write(f"DROP TABLE IF EXISTS `{safe_t}`;\n")
+                        gz.write(f"{create_row[1]};\n\n")
+
+                    await cur.execute(f"SELECT * FROM `{safe_t}`")
+                    rows = await cur.fetchall()
+                    if not rows:
+                        continue
+                    total_rows += len(rows)
+
+                    batch_size = 100
+                    for i in range(0, len(rows), batch_size):
+                        batch = rows[i : i + batch_size]
+                        vals_sql = []
+                        for row in batch:
+                            escaped = ", ".join(conn.escape(v) for v in row)
+                            vals_sql.append(f"({escaped})")
+                        gz.write(f"INSERT INTO `{safe_t}` VALUES\n" + ",\n".join(vals_sql) + ";\n")
+                    gz.write("\n")
+
+                gz.write("SET FOREIGN_KEY_CHECKS=1;\n")
+    finally:
+        pool.release(conn)
+
+    return filepath, table_count, total_rows

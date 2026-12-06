@@ -765,26 +765,39 @@ async def auto_backup(bot):
             # Спимо до 03:00
             await asyncio.sleep(wait_seconds)
 
-            # --- ВІДПРАВКА БЕКАПУ ---
-            # Беремо першого адміна зі списку, якщо це список, або сам ID, якщо це число
+            # --- ВІДПРАВКА БЕКАПУ (MySQL .sql.gz) ---
             admin_id = (
                 ADMIN_IDS[0] if isinstance(ADMIN_IDS, list) and ADMIN_IDS else ADMIN_IDS
             )
 
             import os
-            if not DB_NAME or not os.path.isfile(DB_NAME):
-                await asyncio.sleep(60)
-                continue
-            db_file = FSInputFile(DB_NAME)
-            caption = f"📦 **Автоматичний бекап бази даних**\n📅 {datetime.now().strftime('%Y-%m-%d %H:%M')}"
+            import tempfile
 
+            date_tag = datetime.now().strftime("%Y-%m-%d_%H-%M")
+            tmp_path = os.path.join(
+                tempfile.gettempdir(), f"svitlo_backup_{date_tag}.sql.gz"
+            )
             try:
+                _, tables_cnt, rows_cnt = await db.create_mysql_backup_gz(tmp_path)
+                size_kb = os.path.getsize(tmp_path) / 1024
+                db_file = FSInputFile(tmp_path)
+                caption = (
+                    f"📦 **Автоматичний бекап бази даних (MySQL)**\n"
+                    f"📅 {datetime.now().strftime('%Y-%m-%d %H:%M')}\n"
+                    f"🗂 Таблиць: {tables_cnt} | Записів: {rows_cnt} | {size_kb:.1f} КБ"
+                )
                 await bot.send_document(
                     admin_id, db_file, caption=caption, parse_mode="Markdown"
                 )
-                print("✅ Бекап успішно відправлено!")
+                print(f"✅ Бекап MySQL успішно відправлено ({tables_cnt} табл., {rows_cnt} рядків)!")
             except Exception as e:
-                print(f"Помилка відправки файлу: {e}")
+                print(f"Помилка створення/відправки бекапу: {e}")
+            finally:
+                try:
+                    if os.path.exists(tmp_path):
+                        os.remove(tmp_path)
+                except Exception:
+                    pass
 
             # Спимо трохи, щоб не відправити двічі в ту саму секунду (хоча timedelta захищає)
             await asyncio.sleep(60)
