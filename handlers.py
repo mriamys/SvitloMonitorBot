@@ -1669,16 +1669,13 @@ async def admin_menu(message: types.Message):
 
 
 # === НОВЕ: КЕРУВАННЯ ДЖЕРЕЛАМИ ===
-@router.message(F.text == "⚙️ Керування джерелами")
-async def admin_sources_control(message: types.Message):
-    if message.from_user.id != ADMIN_ID:
-        return
-
-    # Отримуємо поточний стан HOE сайту
+async def _build_sources_control_view():
     site_enabled = await db.get_system_config("hoe_site_enabled", "1")
-    status_icon = "✅" if site_enabled == "1" else "❌"
+    site_icon = "✅" if site_enabled == "1" else "❌"
 
-    # Отримуємо стан API failover
+    ai_sup_enabled = await db.get_system_config("ai_support_enabled", "1")
+    ai_icon = "✅" if ai_sup_enabled == "1" else "❌"
+
     api_status = api.get_api_status()
 
     text = (
@@ -1687,22 +1684,23 @@ async def admin_sources_control(message: types.Message):
         f"🔄 Перемикань: **{api_status['total_switches']}**\n"
         f"⏰ Останнє перемикання: **{api_status['last_switch']}**\n"
     )
-
     if api_status["emergency_regions"]:
         text += (
             f"⚠️ Екстрені регіони: **{', '.join(api_status['emergency_regions'])}**\n"
         )
-
     text += "\nНатисніть, щоб увімкнути/вимкнути:"
 
     kb = InlineKeyboardBuilder()
     kb.add(
         InlineKeyboardButton(
-            text=f"📢 Канал HOE: {status_icon}", callback_data="toggle_hoe_site"
+            text=f"📢 Канал HOE: {site_icon}", callback_data="toggle_hoe_site"
         )
     )
-
-    # Кнопка примусового перемикання API
+    kb.add(
+        InlineKeyboardButton(
+            text=f"🤖 ІІ-підтримка: {ai_icon}", callback_data="toggle_ai_support"
+        )
+    )
     current_api = api_status["active_source"]
     switch_text = (
         "➡️ Перемкнути на Резервне"
@@ -1711,8 +1709,15 @@ async def admin_sources_control(message: types.Message):
     )
     kb.add(InlineKeyboardButton(text=switch_text, callback_data="force_switch_api"))
     kb.adjust(1)
+    return text, kb.as_markup()
 
-    await message.answer(text, reply_markup=kb.as_markup(), parse_mode="Markdown")
+
+@router.message(F.text == "⚙️ Керування джерелами")
+async def admin_sources_control(message: types.Message):
+    if message.from_user.id != ADMIN_ID:
+        return
+    text, markup = await _build_sources_control_view()
+    await message.answer(text, reply_markup=markup, parse_mode="Markdown")
 
 
 # === НОВЕ: КОМАНДА /api_status ===
@@ -1775,37 +1780,8 @@ async def force_switch_api_callback(call: types.CallbackQuery):
 
     await call.answer(f"Активне: {new_name}", show_alert=True)
 
-    # Оновлюємо повідомлення
-    api_status_new = api.get_api_status()
-    site_enabled = await db.get_system_config("hoe_site_enabled", "1")
-    status_icon = "✅" if site_enabled == "1" else "❌"
-
-    text = (
-        "🛠 **Керування джерелами даних**\n\n"
-        f"🛰 Активне API: {api_status_new['active_source_name']}\n"
-        f"🔄 Перемикань: **{api_status_new['total_switches']}**\n"
-        f"⏰ Останнє перемикання: **{api_status_new['last_switch']}**\n"
-        "\nНатисніть, щоб увімкнути/вимкнути:"
-    )
-
-    kb = InlineKeyboardBuilder()
-    kb.add(
-        InlineKeyboardButton(
-            text=f"📢 Канал HOE: {status_icon}", callback_data="toggle_hoe_site"
-        )
-    )
-    new_api = api_status_new["active_source"]
-    switch_text = (
-        "➡️ Перемкнути на Резервне"
-        if new_api == "primary"
-        else "➡️ Повернути на Основне"
-    )
-    kb.add(InlineKeyboardButton(text=switch_text, callback_data="force_switch_api"))
-    kb.adjust(1)
-
-    await call.message.edit_text(
-        text, reply_markup=kb.as_markup(), parse_mode="Markdown"
-    )
+    text, markup = await _build_sources_control_view()
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="Markdown")
 
 
 @router.callback_query(F.data == "toggle_hoe_site")
@@ -1817,39 +1793,25 @@ async def toggle_hoe_site_callback(call: types.CallbackQuery):
     new_value = "0" if current == "1" else "1"
     await db.set_system_config("hoe_site_enabled", new_value)
 
-    status_icon = "✅" if new_value == "1" else "❌"
     status_text = "ВІМКНЕНО" if new_value == "1" else "ВИМКНЕНО"
+    text, markup = await _build_sources_control_view()
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="Markdown")
+    await call.answer(f"Канал HOE {status_text}")
 
-    # Оновлюємо повне повідомлення
-    api_status_new = api.get_api_status()
 
-    text = (
-        "🛠 **Керування джерелами даних**\n\n"
-        f"🛰 Активне API: {api_status_new['active_source_name']}\n"
-        f"🔄 Перемикань: **{api_status_new['total_switches']}**\n"
-        f"⏰ Останнє перемикання: **{api_status_new['last_switch']}**\n"
-        "\nНатисніть, щоб увімкнути/вимкнути:"
-    )
+@router.callback_query(F.data == "toggle_ai_support")
+async def toggle_ai_support_callback(call: types.CallbackQuery):
+    if call.from_user.id != ADMIN_ID:
+        return
 
-    kb = InlineKeyboardBuilder()
-    kb.add(
-        InlineKeyboardButton(
-            text=f"📢 Канал HOE: {status_icon}", callback_data="toggle_hoe_site"
-        )
-    )
-    current_api = api_status_new["active_source"]
-    switch_text = (
-        "➡️ Перемкнути на Резервне"
-        if current_api == "primary"
-        else "➡️ Повернути на Основне"
-    )
-    kb.add(InlineKeyboardButton(text=switch_text, callback_data="force_switch_api"))
-    kb.adjust(1)
+    current = await db.get_system_config("ai_support_enabled", "1")
+    new_value = "0" if current == "1" else "1"
+    await db.set_system_config("ai_support_enabled", new_value)
 
-    await call.message.edit_text(
-        text, reply_markup=kb.as_markup(), parse_mode="Markdown"
-    )
-    await call.answer(f"Парсинг сайту {status_text}")
+    status_text = "ВІМКНЕНО" if new_value == "1" else "ВИМКНЕНО"
+    text, markup = await _build_sources_control_view()
+    await call.message.edit_text(text, reply_markup=markup, parse_mode="Markdown")
+    await call.answer(f"ІІ-підтримку {status_text}")
 
 
 @router.message(F.text == "📨 Розсилка всім")
@@ -1945,16 +1907,19 @@ async def view_ticket(callback: types.CallbackQuery):
         status = "read"
 
     safe_username = (username or 'Unknown').replace('_', '\\_').replace('*', '\\*').replace('`', '')
+    u_info = await db.get_user(user_id)
+    loc_text = f"{u_info[0]}, Черга {u_info[1]}" if u_info else "не налаштована"
 
     messages = await db.get_ticket_messages(ticket_id)
 
     text = f"💬 **Звернення #{ticket_id}**\n"
     text += f"👤 @{safe_username} (ID: {user_id})\n"
+    text += f"📍 Локація: {loc_text}\n"
     text += f"📊 Статус: {status}\n"
     text += "─────────────────\n\n"
 
     for from_user, msg_text, created_at in messages:
-        icon = "👤" if from_user == "user" else "👨‍💼"
+        icon = "👤" if from_user == "user" else "🤖" if from_user == "ai" else "👨‍💼"
         safe_msg = msg_text.replace('_', '\\_').replace('*', '\\*').replace('`', '\\`')
         display_text = safe_msg[:200] + "..." if len(safe_msg) > 200 else safe_msg
         text += f"{icon} **{from_user}**: {display_text}\n⏰ {created_at}\n\n"
@@ -2257,32 +2222,98 @@ async def handle_text_messages(message: types.Message):
 
         username = message.from_user.username or "Unknown"
         ticket_id = await db.create_or_get_ticket(user_id, username)
-
         await db.save_support_message(ticket_id, "user", message.text)
 
-        try:
-            kb = InlineKeyboardBuilder()
-            kb.button(text="✍️ Відповісти", callback_data=f"reply|{ticket_id}")
-            kb.button(text="📋 Переглянути", callback_data=f"viewticket|{ticket_id}")
+        user_loc = await db.get_user(user_id)
+        region, queue = (user_loc[0], user_loc[1]) if user_loc else (None, None)
+        loc_line = (
+            f"📍 Локація: {region}, Черга {queue}"
+            if (region and queue)
+            else "📍 Локація: не налаштована"
+        )
 
-            display_text = (
-                message.text[:500] + "..." if len(message.text) > 500 else message.text
-            )
+        # Пробуємо авто-відповідь ІІ для питань по світлу/графіках
+        ai_result = None
+        ai_enabled = await db.get_system_config("ai_support_enabled", "1")
+        if ai_enabled == "1":
+            try:
+                import support_ai
 
-            # === ФІКС: ПРИБРАНО parse_mode ДЛЯ АДМІНА ===
-            await message.bot.send_message(
-                ADMIN_ID,
-                f"🔔 Нове повідомлення в тікеті #{ticket_id}\n"
-                f"👤 @{username} (ID: {user_id})\n\n"
-                f"💬 {display_text}",
-                reply_markup=kb.as_markup(),
-            )
+                today_str = get_local_now().strftime("%Y-%m-%d")
+                today_intervals_str = "невідомо"
+                if region and queue:
+                    cached = scheduler.schedules_cache.get((region, queue))
+                    if cached and cached.get("date") == today_str and cached.get("today"):
+                        ints = api.parse_intervals(cached["today"], target_status=2)
+                        if ints:
+                            today_intervals_str = ", ".join(f"{s}-{e}" for s, e in ints)
+                        else:
+                            today_intervals_str = "відключень за графіком не передбачено"
+
+                is_emergency = bool(
+                    region and region in api.api_state.get("last_emergency_regions", set())
+                )
+                ai_result = await support_ai.classify_and_reply(
+                    user_text=message.text,
+                    region=region,
+                    queue=queue,
+                    today_intervals_str=today_intervals_str,
+                    is_emergency=is_emergency,
+                )
+            except Exception as e:
+                print(f"⚠️ [Support AI] Помилка: {e}")
+
+        kb_admin = InlineKeyboardBuilder()
+        kb_admin.button(text="✍️ Відповісти", callback_data=f"reply|{ticket_id}")
+        kb_admin.button(text="📋 Переглянути", callback_data=f"viewticket|{ticket_id}")
+
+        display_text = (
+            message.text[:500] + "..." if len(message.text) > 500 else message.text
+        )
+
+        if ai_result and ai_result.get("category") == "power_question":
+            ai_reply = ai_result["reply_uk"]
+            await db.save_support_message(ticket_id, "ai", ai_reply)
+            await db.mark_ticket_read(ticket_id)
+
+            kb_user = InlineKeyboardBuilder()
+            kb_user.button(text="✍️ Відповісти", callback_data=f"user_reply|{ticket_id}")
             await message.answer(
-                "✅ Повідомлення відправлено! Адміністратор відповість найближчим часом."
+                f"📞 Служба підтримки:\n\n{ai_reply}",
+                reply_markup=kb_user.as_markup(),
             )
-        except Exception as e:
-            print(f"Помилка відправки адміну: {e}")
-            await message.answer("✅ Повідомлення збережено!")
+
+            try:
+                ai_preview = (
+                    ai_reply[:800] + "..." if len(ai_reply) > 800 else ai_reply
+                )
+                await message.bot.send_message(
+                    ADMIN_ID,
+                    f"🤖 ІІ відповів у тікеті #{ticket_id}\n"
+                    f"👤 @{username} (ID: {user_id})\n"
+                    f"{loc_line}\n\n"
+                    f"💬 Питання:\n{display_text}\n\n"
+                    f"🤖 Відповідь ІІ:\n{ai_preview}",
+                    reply_markup=kb_admin.as_markup(),
+                )
+            except Exception as e:
+                print(f"Помилка відправки адміну (AI log): {e}")
+        else:
+            try:
+                await message.bot.send_message(
+                    ADMIN_ID,
+                    f"🔔 Нове повідомлення в тікеті #{ticket_id}\n"
+                    f"👤 @{username} (ID: {user_id})\n"
+                    f"{loc_line}\n\n"
+                    f"💬 {display_text}",
+                    reply_markup=kb_admin.as_markup(),
+                )
+                await message.answer(
+                    "✅ Повідомлення відправлено! Адміністратор відповість найближчим часом."
+                )
+            except Exception as e:
+                print(f"Помилка відправки адміну: {e}")
+                await message.answer("✅ Повідомлення збережено!")
 
         await db.set_user_mode(user_id, "normal")
         await message.answer("🏠 Головне меню", reply_markup=get_main_keyboard(user_id))
@@ -2300,6 +2331,13 @@ async def handle_text_messages(message: types.Message):
         await db.save_support_message(ticket_id, "user", message.text)
         await db.reopen_ticket(ticket_id)
 
+        user_loc = await db.get_user(user_id)
+        loc_line = (
+            f"📍 Локація: {user_loc[0]}, Черга {user_loc[1]}"
+            if user_loc
+            else "📍 Локація: не налаштована"
+        )
+
         try:
             kb = InlineKeyboardBuilder()
             kb.button(text="✍️ Відповісти", callback_data=f"reply|{ticket_id}")
@@ -2313,7 +2351,8 @@ async def handle_text_messages(message: types.Message):
             await message.bot.send_message(
                 ADMIN_ID,
                 f"🔔 Нова відповідь в тікеті #{ticket_id}\n"
-                f"👤 @{username} (ID: {user_id})\n\n"
+                f"👤 @{username} (ID: {user_id})\n"
+                f"{loc_line}\n\n"
                 f"💬 {display_text}",
                 reply_markup=kb.as_markup(),
             )
