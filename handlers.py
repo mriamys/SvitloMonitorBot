@@ -2240,15 +2240,11 @@ async def handle_text_messages(message: types.Message):
                 import support_ai
 
                 today_str = get_local_now().strftime("%Y-%m-%d")
-                today_intervals_str = "невідомо"
+                today_intervals = None
                 if region and queue:
                     cached = scheduler.schedules_cache.get((region, queue))
-                    if cached and cached.get("date") == today_str and cached.get("today"):
-                        ints = api.parse_intervals(cached["today"], target_status=2)
-                        if ints:
-                            today_intervals_str = ", ".join(f"{s}-{e}" for s, e in ints)
-                        else:
-                            today_intervals_str = "відключень за графіком не передбачено"
+                    if cached and cached.get("date") == today_str and cached.get("today") is not None:
+                        today_intervals = api.parse_intervals(cached["today"], target_status=2)
 
                 is_emergency = bool(
                     region and region in api.api_state.get("last_emergency_regions", set())
@@ -2257,7 +2253,7 @@ async def handle_text_messages(message: types.Message):
                     user_text=message.text,
                     region=region,
                     queue=queue,
-                    today_intervals_str=today_intervals_str,
+                    today_intervals=today_intervals,
                     is_emergency=is_emergency,
                 )
             except Exception as e:
@@ -2272,29 +2268,50 @@ async def handle_text_messages(message: types.Message):
         )
 
         if ai_result and ai_result.get("category") == "power_question":
-            ai_reply = ai_result["reply_uk"]
-            await db.save_support_message(ticket_id, "ai", ai_reply)
+            import support_ai
+
+            ai_reply_html = ai_result["reply_uk"]
+            ai_reply_plain = support_ai.strip_html_tags(ai_reply_html)
+            await db.save_support_message(ticket_id, "ai", ai_reply_plain)
             await db.mark_ticket_read(ticket_id)
 
             kb_user = InlineKeyboardBuilder()
             kb_user.button(text="✍️ Відповісти", callback_data=f"user_reply|{ticket_id}")
-            await message.answer(
-                f"📞 Служба підтримки:\n\n{ai_reply}",
-                reply_markup=kb_user.as_markup(),
-            )
+            try:
+                await message.answer(
+                    f"📞 <b>Служба підтримки</b>\n\n{ai_reply_html}",
+                    reply_markup=kb_user.as_markup(),
+                    parse_mode="HTML",
+                    link_preview_options=types.LinkPreviewOptions(is_disabled=True),
+                )
+            except Exception:
+                await message.answer(
+                    f"📞 Служба підтримки:\n\n{ai_reply_plain}",
+                    reply_markup=kb_user.as_markup(),
+                    link_preview_options=types.LinkPreviewOptions(is_disabled=True),
+                )
 
             try:
+                import html as html_lib
+
                 ai_preview = (
-                    ai_reply[:800] + "..." if len(ai_reply) > 800 else ai_reply
+                    ai_reply_plain[:800] + "..."
+                    if len(ai_reply_plain) > 800
+                    else ai_reply_plain
+                )
+                admin_html = (
+                    f"🤖 <b>ІІ відповів у тікеті #{ticket_id}</b>\n"
+                    f"👤 @{html_lib.escape(username)} (<code>{user_id}</code>)\n"
+                    f"{html_lib.escape(loc_line)}\n\n"
+                    f"💬 <b>Питання:</b>\n<blockquote>{html_lib.escape(display_text)}</blockquote>\n\n"
+                    f"🤖 <b>Відповідь ІІ:</b>\n<blockquote expandable>{html_lib.escape(ai_preview)}</blockquote>"
                 )
                 await message.bot.send_message(
                     ADMIN_ID,
-                    f"🤖 ІІ відповів у тікеті #{ticket_id}\n"
-                    f"👤 @{username} (ID: {user_id})\n"
-                    f"{loc_line}\n\n"
-                    f"💬 Питання:\n{display_text}\n\n"
-                    f"🤖 Відповідь ІІ:\n{ai_preview}",
+                    admin_html,
                     reply_markup=kb_admin.as_markup(),
+                    parse_mode="HTML",
+                    link_preview_options=types.LinkPreviewOptions(is_disabled=True),
                 )
             except Exception as e:
                 print(f"Помилка відправки адміну (AI log): {e}")
