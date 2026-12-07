@@ -96,6 +96,14 @@ async def group_broadcast(bot, region, queue, text_blackout, text_light, filter_
         await asyncio.sleep(0.05)
 
 
+def filter_future_intervals(intervals, now_str):
+    """Залишає лише ще не завершені інтервали (end > поточний час HH:MM).
+    Захищає від хибних сповіщень, коли API/канал прибирає вже минулі ранкові години."""
+    if intervals is None:
+        return None
+    return [(s, e) for s, e in intervals if e > now_str]
+
+
 def find_next_outage(current_time_str, today_intervals, tomorrow_intervals):
     """Шукає час наступного відключення."""
     for start, end in today_intervals:
@@ -223,9 +231,15 @@ async def check_updates(bot):
                             )
 
                             # ВАЖЛИВО: target_status=2 означає, що ми реагуємо на зміни ГАРАНТОВАНИХ відключень
-                            current_norm = api.parse_intervals(today_sch, target_status=2)
+                            now_hm = now.strftime("%H:%M")
+                            current_norm = filter_future_intervals(
+                                api.parse_intervals(today_sch, target_status=2), now_hm
+                            )
                             cached_norm = (
-                                api.parse_intervals(cached_today, target_status=2)
+                                filter_future_intervals(
+                                    api.parse_intervals(cached_today, target_status=2),
+                                    now_hm,
+                                )
                                 if cached_today
                                 else None
                             )
@@ -874,9 +888,15 @@ async def watch_hoe_channel(bot):
                                     await db.save_stats(
                                         "Хмельницька", queue, today, api.calculate_off_hours(new_sch)
                                     )
-                                cur_norm = api.parse_intervals(new_sch, target_status=2)
+                                now_hm = now.strftime("%H:%M")
+                                cur_norm = filter_future_intervals(
+                                    api.parse_intervals(new_sch, target_status=2), now_hm
+                                )
                                 old_norm = (
-                                    api.parse_intervals(old_today, target_status=2)
+                                    filter_future_intervals(
+                                        api.parse_intervals(old_today, target_status=2),
+                                        now_hm,
+                                    )
                                     if old_today is not None
                                     else None
                                 )

@@ -575,12 +575,26 @@ def apply_parsed_post(schedule_map: dict, parsed: dict) -> List[Tuple[str, str]]
                 changed.append((date_str, q))
         return changed
 
+    now = datetime.now()
+    today_str = now.strftime("%Y-%m-%d")
+    now_mins = now.hour * 60 + now.minute
+
     for q, new_ints in queues.items():
         q_dict = schedule_map.setdefault(q, {})
         old_ints = q_dict.get(date_str)
 
         if action == "replace":
             updated = merge_intervals([], new_ints)
+            # Якщо це оновлення на СЬОГОДНІ, зберігаємо вже завершені ранкові інтервали (end <= зараз),
+            # бо обленерго часто перестає їх дублювати у денних/вечірніх постах.
+            if date_str == today_str and old_ints:
+                past_ints = []
+                for item in old_ints:
+                    r = _interval_to_mins(item)
+                    if r and r[1] <= now_mins:
+                        past_ints.append(item)
+                if past_ints:
+                    updated = merge_intervals(past_ints, updated)
         elif action == "add":
             updated = merge_intervals(old_ints or [], new_ints)
         elif action == "remove":
