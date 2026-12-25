@@ -18,6 +18,9 @@ jobs:
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_KEY }}
           script: |
+            set -euo pipefail
             cd /home/ubuntu/projects/svitlo-bot
             git pull origin main
             docker compose up -d --build
+            sleep 5
+            docker ps --filter "name=svitlo-bot" --filter "status=running" | grep -q svitlo-bot

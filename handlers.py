@@ -11,15 +11,36 @@ from aiogram.filters import (
 )
 from aiogram.utils.keyboard import InlineKeyboardBuilder, ReplyKeyboardBuilder
 from aiogram.types import KeyboardButton, InlineKeyboardButton, ChatMemberUpdated
-from aiogram.exceptions import TelegramForbiddenError, TelegramBadRequest
+from aiogram.exceptions import (
+    TelegramBadRequest,
+    TelegramForbiddenError,
+    TelegramRetryAfter,
+)
 
 import database as db
 import api_utils as api
 import scheduler
-from config import ADMIN_IDS, BOT_TOKEN  # Імпортуємо список адмінів
+from config import ADMIN_IDS  # Список адмінів із .env
 
-# Для сумісності з вашим старим кодом, якщо ADMIN_ID використовується як число
-ADMIN_ID = ADMIN_IDS[0] if isinstance(ADMIN_IDS, list) and ADMIN_IDS else 723550550
+
+def is_bot_admin(user_id: int) -> bool:
+    """Перевіряє, чи є користувач адміністратором бота (підтримка кількох ADMIN_IDS)."""
+    return isinstance(ADMIN_IDS, list) and user_id in ADMIN_IDS
+
+
+async def _send_to_all_admins(bot, text: str, reply_markup=None, parse_mode=None, link_preview_options=None):
+    """Надсилає службове повідомлення всім адмінам із ADMIN_IDS."""
+    for aid in ADMIN_IDS:
+        try:
+            await bot.send_message(
+                aid,
+                text,
+                reply_markup=reply_markup,
+                parse_mode=parse_mode,
+                link_preview_options=link_preview_options,
+            )
+        except Exception as e:
+            print(f"Помилка відправки адміну {aid}: {e}")
 
 router = Router()
 
@@ -66,7 +87,7 @@ def get_local_now():
 
 
 def get_main_keyboard(user_id=None):
-    """Створює нижнє меню. Якщо user_id == ADMIN_ID, додає кнопку панелі."""
+    """Створює нижнє меню. Для адмінів із ADMIN_IDS додає кнопку панелі."""
     kb = ReplyKeyboardBuilder()
     kb.row(
         KeyboardButton(text="📅 Графік на сьогодні"),
@@ -80,8 +101,8 @@ def get_main_keyboard(user_id=None):
         KeyboardButton(text="⚙️ Налаштування"),
     )
 
-    # Додаємо кнопку тільки Адміну
-    if user_id == ADMIN_ID or (isinstance(ADMIN_IDS, list) and user_id in ADMIN_IDS):
+    # Додаємо кнопку тільки Адмінам
+    if user_id and is_bot_admin(user_id):
         kb.row(KeyboardButton(text="👨‍💼 Адмін-панель"))
 
     return kb.as_markup(resize_keyboard=True, is_persistent=True)
@@ -359,10 +380,7 @@ async def show_grp_queue_page(
         await callback.answer("Черги не знайдено", show_alert=True)
         return
 
-    queues = sorted(
-        sch.keys(),
-        key=lambda x: [int(p) for p in x.split(".")] if "." in x else [int(x), 0],
-    )
+    queues = sort_queue_keys(sch.keys())
     total_pages = (len(queues) + QUEUES_PER_PAGE - 1) // QUEUES_PER_PAGE
     page = max(0, min(page, total_pages - 1))
     start = page * QUEUES_PER_PAGE
@@ -475,13 +493,19 @@ async def grp_select_queue(callback: types.CallbackQuery):
     )
 
     bot_username = await get_bot_username(callback.bot)
+    target_str = str(target_chat_id)
+    settings_hint = "Щоб змінити налаштування: /group\\_settings у групі"
+    if target_str.startswith("-100"):
+        settings_hint += (
+            f" або перейдіть за посиланням (для каналу):\n"
+            f"https://t.me/{bot_username}?start=c{target_str.replace('-100', '', 1)}"
+        )
 
     await callback.message.edit_text(
         f"✅ **Групу/Канал налаштовано!**\n\n"
         f"📍 {region_name}, Черга {queue}\n\n"
         f"Тепер бот буде надсилати сповіщення.\n"
-        f"Щоб змінити налаштування: /group\\_settings у групі або перейдіть за цим посиланням у випадку каналу:\n"
-        f"https://t.me/{bot_username}?start=c{str(target_chat_id).replace('-100', '')}",
+        f"{settings_hint}",
         parse_mode="Markdown",
     )
 
@@ -501,7 +525,7 @@ async def grp_select_queue(callback: types.CallbackQuery):
             if api_data:
                 for r in api_data["regions"]:
                     if r["name_ua"] == region_name:
-                        schedule = r["schedule"].get(queue, {}).get(today)
+                        schedule = (r.get("schedule") or {}).get(queue, {}).get(today)
                         break
 
         if schedule:
@@ -634,6 +658,12 @@ async def show_group_types_menu(message, chat_id):
         callback_data=f"grp_tog|{chat_id}|notify_changes",
     )
 
+    icon_morn = "✅" if settings["notify_morning"] else "❌"
+    kb.button(
+        text=f"{icon_morn} Ранкове зведення (06:00)",
+        callback_data=f"grp_tog|{chat_id}|notify_morning",
+    )
+
     kb.adjust(1)
     kb.row(
         InlineKeyboardButton(text="🔙 Назад", callback_data=f"grp_menu_main|{chat_id}")
@@ -648,7 +678,7 @@ async def show_group_mode_menu(message, chat_id):
     settings = await db.get_group_settings(chat_id)
     current = settings["display_mode"]
 
-    text = f"🎨 **Вигляд графіку**\n\n" f"Що показувати на картинці?"
+    text = f"🎨 **Вигляд графіку**\n\n" f"Який формат графіку показувати?"
 
     kb = InlineKeyboardBuilder()
 
@@ -1044,7 +1074,7 @@ async def show_mode_menu(message: types.Message, user_id):
     settings = await db.get_user_settings(user_id)
     current = settings["display_mode"]
 
-    text = f"🎨 **Вигляд графіку**\n\n" f"Що показувати на картинці?"
+    text = f"🎨 **Вигляд графіку**\n\n" f"Який формат графіку показувати?"
 
     kb = InlineKeyboardBuilder()
 
@@ -1389,7 +1419,7 @@ async def show_today_schedule(
         if api_data:
             for r in api_data["regions"]:
                 if r["name_ua"] == region:
-                    schedule = r["schedule"].get(queue, {}).get(today)
+                    schedule = (r.get("schedule") or {}).get(queue, {}).get(today)
                     break
 
     # Перевірка: чи не прибрало обленерго цю чергу з API
@@ -1487,7 +1517,7 @@ async def btn_tomorrow(message: types.Message):
         if api_data:
             for r in api_data["regions"]:
                 if r["name_ua"] == user[0]:
-                    schedule = r["schedule"].get(user[1], {}).get(tomorrow, None)
+                    schedule = (r.get("schedule") or {}).get(user[1], {}).get(tomorrow, None)
                     break
 
     if schedule is None and message.chat.type == "private":
@@ -1558,7 +1588,7 @@ async def btn_stats(message: types.Message):
             schedule = None
             for r in api_data["regions"]:
                 if r["name_ua"] == user[0]:
-                    schedule = r["schedule"].get(user[1], {}).get(d_str)
+                    schedule = (r.get("schedule") or {}).get(user[1], {}).get(d_str)
                     break
             if schedule:
                 val = api.calculate_off_hours(schedule)
@@ -1619,10 +1649,14 @@ async def btn_support(message: types.Message):
 
 @router.callback_query(F.data.startswith("user_reply|"))
 async def user_reply_click(callback: types.CallbackQuery):
-    ticket_id = callback.data.split("|")[1]
+    try:
+        ticket_id = int(callback.data.split("|")[1])
+    except (ValueError, IndexError):
+        await callback.answer("❌ Помилка: некоректний тікет", show_alert=True)
+        return
 
-    ticket_info = await db.get_ticket_info(int(ticket_id))
-    if not ticket_info:
+    ticket_info = await db.get_ticket_info(ticket_id)
+    if not ticket_info or ticket_info[0] != callback.from_user.id:
         await callback.answer("❌ Помилка: тікет не знайдено", show_alert=True)
         return
 
@@ -1639,7 +1673,7 @@ async def user_reply_click(callback: types.CallbackQuery):
 @router.message(F.text == "👨‍💼 Адмін-панель")
 @router.message(Command("admin"))
 async def admin_menu(message: types.Message):
-    if message.from_user.id != ADMIN_ID:
+    if not is_bot_admin(message.from_user.id):
         return
 
     unread_count = await db.get_unread_count()
@@ -1714,7 +1748,7 @@ async def _build_sources_control_view():
 
 @router.message(F.text == "⚙️ Керування джерелами")
 async def admin_sources_control(message: types.Message):
-    if message.from_user.id != ADMIN_ID:
+    if not is_bot_admin(message.from_user.id):
         return
     text, markup = await _build_sources_control_view()
     await message.answer(text, reply_markup=markup, parse_mode="Markdown")
@@ -1725,7 +1759,7 @@ async def admin_sources_control(message: types.Message):
 @router.message(Command("api_status"))
 async def api_status_command(message: types.Message):
     """API статус для адміна."""
-    if message.from_user.id != ADMIN_ID:
+    if not is_bot_admin(message.from_user.id):
         return
 
     status = api.get_api_status()
@@ -1760,7 +1794,7 @@ async def api_status_command(message: types.Message):
 # === НОВЕ: ПРИМУСОВЕ ПЕРЕМИКАННЯ API ===
 @router.callback_query(F.data == "force_switch_api")
 async def force_switch_api_callback(call: types.CallbackQuery):
-    if call.from_user.id != ADMIN_ID:
+    if not is_bot_admin(call.from_user.id):
         return
 
     current = api.api_state["active_source"]
@@ -1786,7 +1820,7 @@ async def force_switch_api_callback(call: types.CallbackQuery):
 
 @router.callback_query(F.data == "toggle_hoe_site")
 async def toggle_hoe_site_callback(call: types.CallbackQuery):
-    if call.from_user.id != ADMIN_ID:
+    if not is_bot_admin(call.from_user.id):
         return
 
     current = await db.get_system_config("hoe_site_enabled", "1")
@@ -1801,7 +1835,7 @@ async def toggle_hoe_site_callback(call: types.CallbackQuery):
 
 @router.callback_query(F.data == "toggle_ai_support")
 async def toggle_ai_support_callback(call: types.CallbackQuery):
-    if call.from_user.id != ADMIN_ID:
+    if not is_bot_admin(call.from_user.id):
         return
 
     current = await db.get_system_config("ai_support_enabled", "1")
@@ -1816,17 +1850,18 @@ async def toggle_ai_support_callback(call: types.CallbackQuery):
 
 @router.message(F.text == "📨 Розсилка всім")
 async def broadcast_start(message: types.Message):
-    if message.from_user.id != ADMIN_ID:
+    if not is_bot_admin(message.from_user.id):
         return
     await message.answer(
-        "📨 **Розсилка всім**\nНапишіть текст повідомлення (максимум 4000 символів):"
+        "📨 **Розсилка всім**\nНапишіть текст повідомлення (максимум 4000 символів):",
+        parse_mode="Markdown",
     )
-    await db.set_user_mode(ADMIN_ID, "broadcast")
+    await db.set_user_mode(message.from_user.id, "broadcast")
 
 
 @router.message(F.text.startswith("📋 Підтримка"))
 async def support_tickets_menu(message: types.Message):
-    if message.from_user.id != ADMIN_ID:
+    if not is_bot_admin(message.from_user.id):
         return
 
     kb = InlineKeyboardBuilder()
@@ -1842,7 +1877,7 @@ async def support_tickets_menu(message: types.Message):
 
 @router.callback_query(F.data.startswith("tickets|"))
 async def show_tickets_list(callback: types.CallbackQuery):
-    if callback.from_user.id != ADMIN_ID and (not isinstance(ADMIN_IDS, list) or callback.from_user.id not in ADMIN_IDS):
+    if not is_bot_admin(callback.from_user.id):
         await callback.answer("У вас немає доступу.", show_alert=True)
         return
     await callback.answer()
@@ -1887,7 +1922,7 @@ async def show_tickets_list(callback: types.CallbackQuery):
 
 @router.callback_query(F.data.startswith("viewticket|"))
 async def view_ticket(callback: types.CallbackQuery):
-    if callback.from_user.id != ADMIN_ID and (not isinstance(ADMIN_IDS, list) or callback.from_user.id not in ADMIN_IDS):
+    if not is_bot_admin(callback.from_user.id):
         await callback.answer("У вас немає доступу.", show_alert=True)
         return
     await callback.answer()
@@ -1946,11 +1981,11 @@ async def view_ticket(callback: types.CallbackQuery):
 
 @router.callback_query(F.data.startswith("reply|"))
 async def admin_reply_click(callback: types.CallbackQuery):
-    if callback.from_user.id != ADMIN_ID:
+    if not is_bot_admin(callback.from_user.id):
         return
 
     ticket_id = callback.data.split("|")[1]
-    await db.set_user_mode(ADMIN_ID, f"replying:{ticket_id}")
+    await db.set_user_mode(callback.from_user.id, f"replying:{ticket_id}")
     await callback.message.answer(
         f"✍️ **Введіть відповідь для тікету #{ticket_id}:**", parse_mode="Markdown"
     )
@@ -1959,7 +1994,7 @@ async def admin_reply_click(callback: types.CallbackQuery):
 
 @router.callback_query(F.data.startswith("delticket|"))
 async def delticket_handler(callback: types.CallbackQuery):
-    if callback.from_user.id != ADMIN_ID:
+    if not is_bot_admin(callback.from_user.id):
         return
     ticket_id = int(callback.data.split("|")[1])
     await db.delete_ticket(ticket_id)
@@ -1970,7 +2005,7 @@ async def delticket_handler(callback: types.CallbackQuery):
 
 @router.callback_query(F.data.startswith("close|"))
 async def close_ticket_handler(callback: types.CallbackQuery):
-    if callback.from_user.id != ADMIN_ID:
+    if not is_bot_admin(callback.from_user.id):
         return
 
     ticket_id = int(callback.data.split("|")[1])
@@ -1981,7 +2016,7 @@ async def close_ticket_handler(callback: types.CallbackQuery):
 
 @router.callback_query(F.data.startswith("reopen|"))
 async def reopen_ticket_handler(callback: types.CallbackQuery):
-    if callback.from_user.id != ADMIN_ID:
+    if not is_bot_admin(callback.from_user.id):
         return
 
     ticket_id = int(callback.data.split("|")[1])
@@ -1992,7 +2027,7 @@ async def reopen_ticket_handler(callback: types.CallbackQuery):
 
 @router.message(F.text == "👥 Користувачів")
 async def users_count(message: types.Message):
-    if message.from_user.id != ADMIN_ID:
+    if not is_bot_admin(message.from_user.id):
         return
     count = await db.get_users_count()
     active_count = await db.get_active_users_count()
@@ -2022,7 +2057,7 @@ async def users_count(message: types.Message):
 
 @router.message(F.text == "🗑 Керування групами")
 async def admin_manage_groups(message: types.Message):
-    if message.from_user.id != ADMIN_ID:
+    if not is_bot_admin(message.from_user.id):
         return
 
     groups = await db.get_all_group_subs()
@@ -2047,7 +2082,7 @@ async def admin_manage_groups(message: types.Message):
 
 @router.callback_query(F.data.startswith("adm_delgrp|"))
 async def admin_delete_group_callback(callback: types.CallbackQuery):
-    if callback.from_user.id != ADMIN_ID:
+    if not is_bot_admin(callback.from_user.id):
         return
 
     chat_id = int(callback.data.split("|")[1])
@@ -2078,14 +2113,14 @@ async def admin_delete_group_callback(callback: types.CallbackQuery):
 
 @router.message(F.text == "🏠 Меню")
 async def back_to_main(message: types.Message):
-    if message.from_user.id != ADMIN_ID:
+    if not is_bot_admin(message.from_user.id):
         return
     await message.answer(
         "🏠 **Головне меню.**",
-        reply_markup=get_main_keyboard(ADMIN_ID),
+        reply_markup=get_main_keyboard(message.from_user.id),
         parse_mode="Markdown",
     )
-    await db.set_user_mode(ADMIN_ID, "normal")
+    await db.set_user_mode(message.from_user.id, "normal")
 
 
 # ========== ОБРОБКА ТЕКСТОВИХ ПОВІДОМЛЕНЬ ==========
@@ -2096,8 +2131,8 @@ async def handle_text_messages(message: types.Message):
     user_id = message.from_user.id
     mode = await db.get_user_mode(user_id)
 
-    # 1. АДМІН: РОЗСИЛКА
-    if user_id == ADMIN_ID and mode == "broadcast":
+    # 1. АДМІН: РОЗСИЛКА (у фоновій задачі, щоб не блокувати адміна)
+    if is_bot_admin(user_id) and mode == "broadcast":
         if len(message.text) > 4000:
             await message.answer(
                 "❌ **Повідомлення занадто довге!**", parse_mode="Markdown"
@@ -2105,61 +2140,47 @@ async def handle_text_messages(message: types.Message):
             return
 
         users = await db.get_all_users_for_broadcast()
-        sent, failed = 0, 0
-        if users:
-            await message.answer(f"📤 Відправка {len(users)} користувачам...")
-            for (uid,) in users:
-                try:
-                    await message.bot.send_message(
-                        uid,
-                        f"📢 **Сповіщення:**\n\n{message.text}",
-                        parse_mode="Markdown",
-                        reply_markup=get_main_keyboard(uid),
-                    )
-                    sent += 1
-                    await asyncio.sleep(0.05)
-                except TelegramForbiddenError:
-                    failed += 1
-                    await db.mark_user_inactive(uid)
-                except TelegramBadRequest as e:
-                    err_low = str(e).lower()
-                    if "can't parse entities" in err_low:
-                        try:
-                            await message.bot.send_message(
-                                uid,
-                                f"📢 Сповіщення:\n\n{message.text}",
-                                reply_markup=get_main_keyboard(uid),
-                            )
-                            sent += 1
-                            await asyncio.sleep(0.05)
-                        except TelegramForbiddenError:
-                            failed += 1
-                            await db.mark_user_inactive(uid)
-                        except Exception:
-                            failed += 1
-                    elif "chat not found" in err_low or "user is deactivated" in err_low:
-                        failed += 1
-                        await db.mark_user_inactive(uid)
-                    else:
-                        failed += 1
-                except Exception:
-                    failed += 1
+        await db.set_user_mode(user_id, "normal")
+        if not users:
+            await message.answer("❌ Немає користувачів.", reply_markup=get_main_keyboard(user_id))
+            return
 
-            await message.answer(
-                f"✅ **Розсилка завершена!**\n✓ {sent} / ✗ {failed}",
-                parse_mode="Markdown",
-            )
-        else:
-            await message.answer("❌ Немає користувачів.")
-
-        await db.set_user_mode(ADMIN_ID, "normal")
+        broadcast_text = message.text
+        bot_ref = message.bot
         await message.answer(
-            "🏠 Головне меню", reply_markup=get_main_keyboard(ADMIN_ID)
+            f"📤 Запущено фонову розсилку для {len(users)} активних користувачів...",
+            reply_markup=get_main_keyboard(user_id),
         )
+
+        async def _run_admin_broadcast():
+            sent, failed = 0, 0
+            for (uid,) in users:
+                ok = await scheduler._safe_send_message(
+                    bot_ref,
+                    uid,
+                    f"📢 **Сповіщення:**\n\n{broadcast_text}",
+                    reply_markup=get_main_keyboard(uid),
+                    is_user=True,
+                )
+                if ok:
+                    sent += 1
+                else:
+                    failed += 1
+                await asyncio.sleep(0.05)
+            try:
+                await bot_ref.send_message(
+                    user_id,
+                    f"✅ **Розсилка завершена!**\n✓ {sent} / ✗ {failed}",
+                    parse_mode="Markdown",
+                )
+            except Exception:
+                pass
+
+        asyncio.create_task(_run_admin_broadcast())
         return
 
     # 2. АДМІН: ВІДПОВІДЬ НА ТІКЕТ
-    if user_id == ADMIN_ID and mode.startswith("replying:"):
+    if is_bot_admin(user_id) and mode.startswith("replying:"):
         ticket_id = int(mode.split(":")[1])
 
         if len(message.text) > 3000:
@@ -2171,7 +2192,7 @@ async def handle_text_messages(message: types.Message):
         ticket_info = await db.get_ticket_info(ticket_id)
         if not ticket_info:
             await message.answer("❌ Тікет не знайдено")
-            await db.set_user_mode(ADMIN_ID, "normal")
+            await db.set_user_mode(user_id, "normal")
             return
 
         target_user_id, username, status = ticket_info
@@ -2203,9 +2224,9 @@ async def handle_text_messages(message: types.Message):
         except Exception as e:
             await message.answer(f"❌ Не вдалося надіслати: {e}")
 
-        await db.set_user_mode(ADMIN_ID, "normal")
+        await db.set_user_mode(user_id, "normal")
         await message.answer(
-            "🏠 Головне меню", reply_markup=get_main_keyboard(ADMIN_ID)
+            "🏠 Головне меню", reply_markup=get_main_keyboard(user_id)
         )
         return
 
@@ -2242,9 +2263,21 @@ async def handle_text_messages(message: types.Message):
                 today_str = get_local_now().strftime("%Y-%m-%d")
                 today_intervals = None
                 if region and queue:
+                    today_sch = None
                     cached = scheduler.schedules_cache.get((region, queue))
                     if cached and cached.get("date") == today_str and cached.get("today") is not None:
-                        today_intervals = api.parse_intervals(cached["today"], target_status=2)
+                        today_sch = cached["today"]
+                    else:
+                        api_data = await api.fetch_api_data()
+                        if api_data:
+                            r_found = next(
+                                (r for r in api_data.get("regions", []) if r.get("name_ua") == region),
+                                None,
+                            )
+                            if r_found:
+                                today_sch = (r_found.get("schedule") or {}).get(queue, {}).get(today_str)
+                    if today_sch is not None:
+                        today_intervals = api.parse_intervals(today_sch, target_status=2)
 
                 is_emergency = bool(
                     region and region in api.api_state.get("last_emergency_regions", set())
@@ -2255,6 +2288,7 @@ async def handle_text_messages(message: types.Message):
                     queue=queue,
                     today_intervals=today_intervals,
                     is_emergency=is_emergency,
+                    user_id=user_id,
                 )
             except Exception as e:
                 print(f"⚠️ [Support AI] Помилка: {e}")
@@ -2291,56 +2325,59 @@ async def handle_text_messages(message: types.Message):
                     link_preview_options=types.LinkPreviewOptions(is_disabled=True),
                 )
 
-            try:
-                import html as html_lib
+            import html as html_lib
 
-                ai_preview = (
-                    ai_reply_plain[:800] + "..."
-                    if len(ai_reply_plain) > 800
-                    else ai_reply_plain
-                )
-                admin_html = (
-                    f"🤖 <b>ІІ відповів у тікеті #{ticket_id}</b>\n"
-                    f"👤 @{html_lib.escape(username)} (<code>{user_id}</code>)\n"
-                    f"{html_lib.escape(loc_line)}\n\n"
-                    f"💬 <b>Питання:</b>\n<blockquote>{html_lib.escape(display_text)}</blockquote>\n\n"
-                    f"🤖 <b>Відповідь ІІ:</b>\n<blockquote expandable>{html_lib.escape(ai_preview)}</blockquote>"
-                )
-                await message.bot.send_message(
-                    ADMIN_ID,
-                    admin_html,
-                    reply_markup=kb_admin.as_markup(),
-                    parse_mode="HTML",
-                    link_preview_options=types.LinkPreviewOptions(is_disabled=True),
-                )
-            except Exception as e:
-                print(f"Помилка відправки адміну (AI log): {e}")
+            ai_preview = (
+                ai_reply_plain[:800] + "..."
+                if len(ai_reply_plain) > 800
+                else ai_reply_plain
+            )
+            admin_html = (
+                f"🤖 <b>ІІ відповів у тікеті #{ticket_id}</b>\n"
+                f"👤 @{html_lib.escape(username)} (<code>{user_id}</code>)\n"
+                f"{html_lib.escape(loc_line)}\n\n"
+                f"💬 <b>Питання:</b>\n<blockquote>{html_lib.escape(display_text)}</blockquote>\n\n"
+                f"🤖 <b>Відповідь ІІ:</b>\n<blockquote expandable>{html_lib.escape(ai_preview)}</blockquote>"
+            )
+            await _send_to_all_admins(
+                message.bot,
+                admin_html,
+                reply_markup=kb_admin.as_markup(),
+                parse_mode="HTML",
+                link_preview_options=types.LinkPreviewOptions(is_disabled=True),
+            )
         else:
-            try:
-                await message.bot.send_message(
-                    ADMIN_ID,
-                    f"🔔 Нове повідомлення в тікеті #{ticket_id}\n"
-                    f"👤 @{username} (ID: {user_id})\n"
-                    f"{loc_line}\n\n"
-                    f"💬 {display_text}",
-                    reply_markup=kb_admin.as_markup(),
-                )
-                await message.answer(
-                    "✅ Повідомлення відправлено! Адміністратор відповість найближчим часом."
-                )
-            except Exception as e:
-                print(f"Помилка відправки адміну: {e}")
-                await message.answer("✅ Повідомлення збережено!")
+            await _send_to_all_admins(
+                message.bot,
+                f"🔔 Нове повідомлення в тікеті #{ticket_id}\n"
+                f"👤 @{username} (ID: {user_id})\n"
+                f"{loc_line}\n\n"
+                f"💬 {display_text}",
+                reply_markup=kb_admin.as_markup(),
+            )
+            await message.answer(
+                "✅ Повідомлення відправлено! Адміністратор відповість найближчим часом."
+            )
 
         await db.set_user_mode(user_id, "normal")
         await message.answer("🏠 Головне меню", reply_markup=get_main_keyboard(user_id))
         return
 
-    # 4. КОРИСТУВАЧ: ВІДПОВІДЬ
+    # 4. КОРИСТУВАЧ: ВІДПОВІДЬ (з перевіркою власника тікету — захист від IDOR)
     if mode.startswith("user_replying:"):
-        ticket_id = int(mode.split(":")[1])
-        username = message.from_user.username or "Unknown"
+        try:
+            ticket_id = int(mode.split(":")[1])
+        except (ValueError, IndexError):
+            await db.set_user_mode(user_id, "normal")
+            return
 
+        ticket_info = await db.get_ticket_info(ticket_id)
+        if not ticket_info or ticket_info[0] != user_id:
+            await db.set_user_mode(user_id, "normal")
+            await message.answer("❌ Тікет не знайдено.")
+            return
+
+        username = message.from_user.username or "Unknown"
         if len(message.text) > 3000:
             await message.answer("❌ **Занадто довге!**", parse_mode="Markdown")
             return
@@ -2355,28 +2392,23 @@ async def handle_text_messages(message: types.Message):
             else "📍 Локація: не налаштована"
         )
 
-        try:
-            kb = InlineKeyboardBuilder()
-            kb.button(text="✍️ Відповісти", callback_data=f"reply|{ticket_id}")
-            kb.button(text="📋 Переглянути", callback_data=f"viewticket|{ticket_id}")
+        kb = InlineKeyboardBuilder()
+        kb.button(text="✍️ Відповісти", callback_data=f"reply|{ticket_id}")
+        kb.button(text="📋 Переглянути", callback_data=f"viewticket|{ticket_id}")
 
-            display_text = (
-                message.text[:500] + "..." if len(message.text) > 500 else message.text
-            )
+        display_text = (
+            message.text[:500] + "..." if len(message.text) > 500 else message.text
+        )
 
-            # === ФІКС: ПРИБРАНО parse_mode ДЛЯ АДМІНА ===
-            await message.bot.send_message(
-                ADMIN_ID,
-                f"🔔 Нова відповідь в тікеті #{ticket_id}\n"
-                f"👤 @{username} (ID: {user_id})\n"
-                f"{loc_line}\n\n"
-                f"💬 {display_text}",
-                reply_markup=kb.as_markup(),
-            )
-            await message.answer("✅ Відповідь відправлена!")
-        except Exception as e:
-            print(f"Помилка: {e}")
-            await message.answer("✅ Відповідь збережена!")
+        await _send_to_all_admins(
+            message.bot,
+            f"🔔 Нова відповідь в тікеті #{ticket_id}\n"
+            f"👤 @{username} (ID: {user_id})\n"
+            f"{loc_line}\n\n"
+            f"💬 {display_text}",
+            reply_markup=kb.as_markup(),
+        )
+        await message.answer("✅ Відповідь відправлена!")
 
         await db.set_user_mode(user_id, "normal")
         await message.answer("🏠 Головне меню", reply_markup=get_main_keyboard(user_id))

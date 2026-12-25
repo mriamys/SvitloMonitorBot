@@ -6,12 +6,15 @@ services:
     env_file: .env
     environment:
       - TZ=Europe/Kyiv
+      - PYTHONUNBUFFERED=1
     volumes:
       - .:/app
     deploy:
       resources:
         reservations:
           memory: 40M
+        limits:
+          memory: 256M
     networks:
       - bots-net
 
